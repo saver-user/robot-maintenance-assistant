@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-24",
+  "type": "interactive-design-prototype",
+  "browser": "Local Edge headless via Playwright",
+  "verified": [
+    "two observation rounds",
+    "synthetic alarm manual confirmation and association",
+    "handoff generation"
+  ],
+  "layout": {
+    "widths": [
+      1024,
+      768,
+      390,
+      320
+    ],
+    "views": [
+      "diagnosis",
+      "vision",
+      "handoff"
+    ],
+    "horizontalOverflow": false
+  },
+  "syntax": "passed",
+  "missingQueriedElements": [],
+  "runtimeErrorsInCompletedCheck": [],
+  "additionalTest": "A subsequent extended check timed out; local-image-upload path not verified end to end.",
+  "limitations": [
+    "Production Streamlit UI unchanged",
+    "No OCR or vision model connected",
+    "No production API or database mutation"
+  ]
+}

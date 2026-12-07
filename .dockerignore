@@ -1,0 +1,19 @@
+.venv/
+.git/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+.env.bak*
+.runs/
+*.log
+node_modules/
+.DS_Store
+
+# 只打包样例知识；运行数据与模型通过挂载提供
+data/workbench/
+data/chroma/
+data/models/
+data/feedback*
+evals/reports/

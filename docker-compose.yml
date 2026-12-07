@@ -1,0 +1,23 @@
+# docker compose up -d --build；缺少该子命令时使用 docker-compose。
+services:
+  workbench:
+    image: robot-maintenance-assistant:local
+    build: .
+    container_name: robot-maintenance-workbench
+    ports:
+      - "127.0.0.1:${WORKBENCH_PORT:-8765}:8765"
+    # .env 可选；没有密钥时仍可运行本地统一诊断。
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      WORKBENCH_HOST: 0.0.0.0
+      WORKBENCH_PORT: 8765
+      PYTHONUNBUFFERED: "1"
+      LOGURU_LEVEL: INFO
+      FEEDBACK_PATH: /app/data/workbench/feedback.jsonl
+    volumes:
+      - ./data/workbench:/app/data/workbench
+      - ./data/models:/app/data/models:ro
+      - ./evals/reports:/app/evals/reports
+    restart: unless-stopped

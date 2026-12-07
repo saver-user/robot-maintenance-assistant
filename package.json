@@ -1,0 +1,13 @@
+{
+  "name": "robot-maintenance-workbench-tests",
+  "private": true,
+  "scripts": {
+    "test:camera": "node --test tests/browser/camera.test.cjs",
+    "test:plc": "node --test tests/browser/plc.test.cjs",
+    "test:agent": "node --test tests/browser/agent.test.cjs",
+    "test:security": "node --test tests/browser/security.test.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

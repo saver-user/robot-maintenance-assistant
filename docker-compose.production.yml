@@ -1,0 +1,17 @@
+# Apply after provisioning users and configuring an HTTPS reverse proxy.
+# docker-compose -f docker-compose.yml -f docker-compose.production.yml up -d --build
+services:
+  workbench:
+    environment:
+      WORKBENCH_ENV: production
+      WORKBENCH_AUTH_ENABLED: '1'
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 2

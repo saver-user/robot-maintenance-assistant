@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>机维 · 工业机器人维修工作台</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/styles.css?v=0.6.0" />
+    <script type="module" src="/static/app.js?v=0.6.0"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="#agent" aria-label="机维首页"
+          ><span class="brand-symbol">M<span>·</span></span
+          ><span
+            ><strong>机维</strong><small>ROBOT CARE WORKSPACE</small></span
+          ></a
+        >
+        <div class="site-switch">
+          <span class="site-icon">▦</span>
+          <div>
+            <strong>工业机器人维修中心</strong
+            ><small>本地工作区 / 演示工厂</small>
+          </div>
+        </div>
+        <div class="nav-caption">维修工作空间</div>
+        <nav aria-label="主导航">
+          <button data-view="agent">
+            <span aria-hidden="true">◈</span>统一智能体<span class="nav-tag"
+              >NEW</span
+            >
+          </button>
+          <button data-view="overview">
+            <span aria-hidden="true">▦</span>工作概览
+          </button>
+          <button data-view="vision" class="active" aria-current="page">
+            <span aria-hidden="true">⌗</span>视觉取证<span class="nav-tag"
+              >YOLO</span
+            >
+          </button>
+          <button data-view="plc">
+            <span aria-hidden="true">▥</span>PLC 智能体<span class="nav-tag"
+              >NEW</span
+            >
+          </button>
+          <button data-view="diagnosis">
+            <span aria-hidden="true">⇄</span>排障工作台
+          </button>
+          <button data-view="devices">
+            <span aria-hidden="true">▣</span>设备档案
+          </button>
+          <button data-view="handoff">
+            <span aria-hidden="true">☷</span>工单交接
+          </button>
+          <button data-view="knowledge">
+            <span aria-hidden="true">▤</span>知识资料
+          </button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="local-service">
+            <i></i><span>本地服务</span><span id="sidebar-health">连接中</span>
+          </div>
+          <div class="user">
+            <span class="avatar">维</span>
+            <div>
+              <strong>维修工作区</strong
+              ><small>单机开发模式 · 无生产控制</small>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <div class="main-shell">
+        <header class="topbar">
+          <div class="breadcrumb">
+            维修中心 <span>/</span>
+            <strong id="breadcrumb-view">视觉取证</strong>
+          </div>
+          <div class="top-actions">
+            <span class="environment"><i></i>本地开发预览</span
+            ><a href="/docs" target="_blank" rel="noopener">API 文档 ↗</a>
+          </div>
+        </header>
+        <main>
+          <div class="page-header">
+            <div>
+              <p class="eyebrow" id="page-eyebrow">
+                VISUAL EVIDENCE / 视觉取证
+              </p>
+              <h1 id="page-title">把现场影像，变成排障线索<span>。</span></h1>
+              <p class="page-subtitle" id="page-description">
+                拍照或上传图片、定位可见目标，经人工核对后，进入维修流程。
+              </p>
+            </div>
+            <span class="mode-badge">企业场景 · 合成资产</span>
+          </div>
+          <section class="asset-bar" aria-label="当前设备">
+            <div class="asset-identity">
+              <span class="asset-icon">R</span>
+              <div>
+                <strong>RB-014 <span>六轴搬运机器人</span></strong
+                ><small>装配一线 / 03 工位 · SIM-C6 · Demo 1.0</small>
+              </div>
+            </div>
+            <div class="asset-meta">
+              <span class="status pending">现场状态待确认</span
+              ><span class="asset-order"
+                >工单 <strong>WO-DEMO-014</strong></span
+              >
+            </div>
+          </section>
+
+          <section data-page="agent" class="view" hidden>
+            <section class="agent-hero">
+              <div>
+                <span class="agent-kicker">ONE CASE · ALL EVIDENCE</span>
+                <h2>把现场线索，交给同一个智能体。</h2>
+                <p>影像、PLC 信号与人工观察共同分析，每条判断都能回到依据。</p>
+              </div>
+              <span class="agent-orbit" aria-hidden="true"
+                >◉<small>感知 · 分析 · 验证</small></span
+              >
+            </section>
+            <div class="agent-layout">
+              <div class="agent-inputs">
+                <section class="panel agent-panel">
+                  <div class="panel-head">
+                    <h2><span class="agent-number">01</span>现场任务</h2>
+                    <span class="status neutral">软件仿真 PLC</span>
+                  </div>
+                  <label for="agent-description"
+                    >故障现象 / 报警 / 发生工况</label
+                  ><textarea id="agent-description" rows="4" maxlength="6000">
+机器人未能响应就绪握手，请结合现场影像、PLC 信号和点表资料排查原因。</textarea
+                  >
+                  <div class="agent-field-row">
+                    <div>
+                      <label for="agent-scenario">PLC 仿真场景</label
+                      ><select id="agent-scenario">
+                        <option>正在读取…</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="agent-gate">人工确认安全门</label
+                      ><select id="agent-gate">
+                        <option value="unknown">尚未确认</option>
+                        <option value="closed">已确认闭合</option>
+                        <option value="open">已确认打开</option>
+                      </select>
+                    </div>
+                  </div>
+                  <p id="agent-context-note" class="small-note">
+                    正在汇集工单现场记录…
+                  </p>
+                </section>
+                <section class="panel agent-panel">
+                  <div class="panel-head">
+                    <h2><span class="agent-number">02</span>影像证据</h2>
+                    <span id="agent-image-count" class="caption">可选</span>
+                  </div>
+                  <div class="agent-media-actions">
+                    <button id="agent-open-camera" class="button button-light">
+                      ◉ 摄像头拍照</button
+                    ><label
+                      class="button button-light upload-button"
+                      for="agent-file"
+                      >＋ 上传照片<input
+                        id="agent-file"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp" /></label
+                    ><button id="agent-demo" class="text-button">
+                      加入示例影像 ↗
+                    </button>
+                  </div>
+                  <div id="agent-camera" hidden>
+                    <video
+                      id="agent-video"
+                      autoplay
+                      muted
+                      playsinline
+                      aria-label="统一智能体摄像头预览"
+                    ></video
+                    ><select
+                      id="agent-camera-device"
+                      aria-label="选择摄像头"
+                    ></select>
+                    <p id="agent-camera-note" role="status"></p>
+                    <div class="agent-media-actions">
+                      <button
+                        id="agent-capture"
+                        class="button button-primary"
+                        disabled
+                      >
+                        拍摄照片</button
+                      ><button
+                        id="agent-close-camera"
+                        class="button button-light"
+                      >
+                        关闭摄像头
+                      </button>
+                    </div>
+                  </div>
+                  <div id="agent-pending" hidden>
+                    <img id="agent-pending-image" alt="等待检测的现场照片" />
+                    <p id="agent-pending-note" class="small-note"></p>
+                    <button id="agent-detect-image" class="button button-light">
+                      检测照片并加入证据
+                    </button>
+                    <button id="agent-remove-pending" class="text-button">
+                      移除此照片
+                    </button>
+                  </div>
+                  <div id="agent-images" class="agent-images"></div>
+                  <label class="agent-check"
+                    ><input
+                      type="checkbox"
+                      id="agent-reviewed"
+                    />我已核对所选图片及检测框；示例影像仅用于流程演示</label
+                  >
+                  <p class="small-note">
+                    照片在运行时执行本地 YOLO
+                    检测。通用目标识别不能确认工业缺陷。
+                  </p>
+                </section>
+                <section class="panel agent-panel">
+                  <div class="panel-head">
+                    <h2><span class="agent-number">03</span>分析方式</h2>
+                    <span class="caption">可离线运行</span>
+                  </div>
+                  <label class="agent-check"
+                    ><input
+                      id="agent-model"
+                      type="checkbox"
+                    />启用模型增强：发送任务、PLC
+                    采样、影像检测文本和检索片段</label
+                  >
+                  <label class="agent-check"
+                    ><input
+                      id="agent-send-images"
+                      type="checkbox"
+                      disabled
+                    />同时发送最多 2 张所选原图，补充外观理解</label
+                  >
+                  <p id="agent-model-note" class="small-note"></p>
+                  <button
+                    id="agent-run"
+                    class="button button-primary agent-run"
+                    disabled
+                  >
+                    运行统一诊断 <span>→</span>
+                  </button>
+                  <p
+                    id="agent-feedback"
+                    class="agent-feedback"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    正在连接诊断服务…
+                  </p>
+                </section>
+                <section class="panel agent-panel">
+                  <div class="panel-head">
+                    <h2>最近诊断</h2>
+                    <button id="agent-refresh" class="text-button">刷新</button>
+                  </div>
+                  <div id="agent-history"></div>
+                </section>
+              </div>
+              <div class="agent-output">
+                <section class="panel agent-panel">
+                  <div class="panel-head">
+                    <h2>智能体工作流</h2>
+                    <span id="agent-job-status" class="status neutral"
+                      >待运行</span
+                    >
+                  </div>
+                  <div id="agent-progress" class="agent-progress"></div>
+                  <p class="small-note">
+                    显示实际工具执行状态；模型补充解释，配置修复由独立工具校验。
+                  </p>
+                </section>
+                <section id="agent-empty" class="panel agent-empty">
+                  <span>⌘</span>
+                  <h2>一份任务，一条完整证据链</h2>
+                  <p>
+                    填写现象，加入照片，点击运行。这里将展示综合判断、证据冲突和可验证的仿真修复。
+                  </p>
+                  <div>
+                    <span>现场描述</span><span>图像感知</span
+                    ><span>PLC 采样</span><span>资料检索</span>
+                  </div>
+                </section>
+                <div id="agent-result" hidden>
+                  <section class="panel agent-panel">
+                    <div class="panel-head">
+                      <h2>综合诊断</h2>
+                      <span
+                        id="agent-source-count"
+                        class="status neutral"
+                      ></span>
+                    </div>
+                    <p id="agent-summary" class="agent-summary"></p>
+                    <div id="agent-conflicts"></div>
+                    <div id="agent-candidates"></div>
+                    <div id="agent-enhancement"></div>
+                    <details class="agent-details">
+                      <summary>还需要哪些信息 / 结论适用范围</summary>
+                      <div id="agent-missing"></div>
+                    </details>
+                    <div class="agent-media-actions">
+                      <button id="agent-attach" class="button button-light">
+                        保存到当前工单</button
+                      ><button id="agent-export" class="text-button">
+                        导出诊断 JSON ↗
+                      </button>
+                    </div>
+                  </section>
+                  <section class="panel agent-panel">
+                    <div class="panel-head">
+                      <h2>证据台账</h2>
+                      <span class="caption">点击引用可定位原文</span>
+                    </div>
+                    <div id="agent-sources"></div>
+                  </section>
+                  <section class="panel agent-panel">
+                    <div class="panel-head">
+                      <h2>修复与验证</h2>
+                      <span class="status pending">仅软件仿真</span>
+                    </div>
+                    <div id="agent-plan"></div>
+                    <p id="agent-repair-note" class="agent-feedback"></p>
+                    <label class="agent-check"
+                      ><input
+                        id="agent-approve"
+                        type="checkbox"
+                        disabled
+                      />已核对差异，确认修改当前软件仿真网关配置</label
+                    ><button
+                      id="agent-execute"
+                      class="button button-primary"
+                      disabled
+                    >
+                      确认并执行仿真修复 →
+                    </button>
+                    <div id="agent-validation"></div>
+                    <button
+                      id="agent-rollback"
+                      class="button button-light"
+                      hidden
+                    >
+                      恢复本次执行前备份
+                    </button>
+                  </section>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section data-page="vision" class="view">
+            <div class="process">
+              <span class="process-current"><b>01</b>采集影像</span><i></i
+              ><span><b>02</b>检测与核对</span><i></i
+              ><span><b>03</b>关联工单</span><small>检测目标 ≠ 确认故障</small>
+            </div>
+            <div class="vision-layout">
+              <div class="vision-left">
+                <section class="panel image-panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>
+                        现场影像 <span class="caption">VISUAL CAPTURE</span>
+                      </h2>
+                    </div>
+                    <span class="status neutral" id="image-source"
+                      >合成示意图</span
+                    >
+                  </div>
+                  <section
+                    id="camera-panel"
+                    class="camera-panel"
+                    aria-label="摄像头现场采集"
+                    hidden
+                  >
+                    <div class="camera-controls">
+                      <label for="camera-device">采集设备</label>
+                      <select id="camera-device" disabled>
+                        <option value="">等待连接摄像头</option>
+                      </select>
+                      <span id="camera-status" class="status neutral"
+                        >未连接</span
+                      >
+                    </div>
+                    <div class="camera-viewport">
+                      <video
+                        id="camera-video"
+                        autoplay
+                        muted
+                        playsinline
+                        aria-label="摄像头实时预览"
+                      ></video>
+                      <div class="camera-guide" aria-hidden="true">
+                        <span>将待检查部位置于画面内</span>
+                      </div>
+                      <div id="camera-placeholder" class="camera-placeholder">
+                        <span>◉</span><strong>等待摄像头画面</strong
+                        ><small>首次使用请允许浏览器访问摄像头</small>
+                      </div>
+                      <span
+                        id="camera-resolution"
+                        class="camera-resolution"
+                      ></span>
+                    </div>
+                    <div class="camera-actions">
+                      <label class="check-label"
+                        ><input
+                          type="checkbox"
+                          id="camera-auto-detect"
+                          checked
+                        /><span>拍照后自动检测</span></label
+                      >
+                      <button
+                        type="button"
+                        class="button button-primary"
+                        id="capture-photo"
+                        disabled
+                      >
+                        拍照并检测
+                      </button>
+                      <button
+                        type="button"
+                        class="button button-light"
+                        id="close-camera"
+                      >
+                        关闭摄像头
+                      </button>
+                    </div>
+                    <p
+                      id="camera-message"
+                      class="camera-message"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      点击打开摄像头后开始预览；不采集麦克风。
+                    </p>
+                  </section>
+                  <div class="image-stage" id="drop-zone">
+                    <div class="image-wrap" id="image-wrap">
+                      <img
+                        src="/api/demo/image"
+                        id="evidence-image"
+                        alt="合成工业机器人示意图，仅用于流程演示"
+                      />
+                      <div
+                        id="detection-overlay"
+                        class="detection-overlay"
+                      ></div>
+                    </div>
+                    <div class="stage-caption">
+                      <span id="image-name">robot-demo.png</span
+                      ><span id="image-size">1200 × 800</span>
+                    </div>
+                    <div class="loading-overlay" id="loading-overlay" hidden>
+                      <div class="spinner"></div>
+                      <strong>正在执行本地 YOLO 推理</strong
+                      ><span>首次加载模型需要稍候</span>
+                    </div>
+                  </div>
+                  <div class="image-toolbar">
+                    <button
+                      type="button"
+                      class="button button-primary"
+                      id="open-camera"
+                      aria-controls="camera-panel"
+                      aria-expanded="false"
+                    >
+                      <span aria-hidden="true">◉</span
+                      ><span id="open-camera-label">打开摄像头</span>
+                    </button>
+                    <label
+                      class="button button-light upload-button"
+                      for="image-upload"
+                      ><span>＋</span>上传现场图片<input
+                        id="image-upload"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp" /></label
+                    ><span class="upload-hint"
+                      >或拖入图片 · JPG / PNG / WebP · ≤10 MB</span
+                    ><button class="text-button" id="load-demo">
+                      体验演示标注 ↗
+                    </button>
+                  </div>
+                  <p id="capture-details" class="capture-details" hidden></p>
+                </section>
+                <section class="panel detection-panel">
+                  <div class="panel-head">
+                    <h2>
+                      检测记录
+                      <span class="count-badge" id="detection-count">0</span>
+                    </h2>
+                    <span class="caption" id="detection-timing">尚未检测</span>
+                  </div>
+                  <div id="detection-empty" class="empty-state">
+                    <span class="empty-icon">⌗</span>
+                    <div>
+                      <strong>等待一次检测</strong>
+                      <p>
+                        使用真实 YOLO 检测上传图片，或体验明确标注的演示流程。
+                      </p>
+                    </div>
+                  </div>
+                  <div id="detection-results" hidden></div>
+                  <p class="notice-line" id="result-notice">
+                    通用模型尚未训练机器人缺陷类别；无检测结果不代表设备正常。
+                  </p>
+                </section>
+              </div>
+              <aside class="vision-right">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>检测设置</h2>
+                    <span class="status pending" id="model-state"
+                      >检查环境</span
+                    >
+                  </div>
+                  <label class="form-label"
+                    >推理引擎<span class="engine-name"
+                      >YOLO · 本地 CPU <span class="mini-tag">LOCAL</span></span
+                    ></label
+                  >
+                  <div class="model-details">
+                    <span id="model-name">正在读取模型状态</span
+                    ><small>通用目标检测 · 非工业缺陷专用权重</small>
+                  </div>
+                  <label class="form-label threshold-label" for="threshold"
+                    >检测分数阈值
+                    <output id="threshold-value">0.30</output></label
+                  ><input
+                    id="threshold"
+                    type="range"
+                    min="0.05"
+                    max="0.95"
+                    value="0.30"
+                    step="0.05"
+                  />
+                  <div class="range-labels">
+                    <span>更多候选</span><span>更严格</span>
+                  </div>
+                  <button
+                    class="button button-primary full-width"
+                    id="run-detection"
+                  >
+                    <span>⌗</span>运行 YOLO 检测 <span>→</span>
+                  </button>
+                  <p class="small-note">
+                    检测分数用于筛选目标框，不是故障发生概率。
+                  </p>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>人工核对</h2>
+                    <span class="step-label">工单关联</span>
+                  </div>
+                  <label class="form-label" for="review-note"
+                    >现场观察记录</label
+                  ><textarea
+                    id="review-note"
+                    placeholder="描述图中可见的情况，保留不确定信息。例如：外观疑点位置需现场复核。"
+                  ></textarea
+                  ><label class="check-label"
+                    ><input type="checkbox" id="review-confirm" /><span
+                      >已核对原图和检测框，确认作为观察线索使用。</span
+                    ></label
+                  ><button
+                    class="button button-light full-width"
+                    id="attach-evidence"
+                  >
+                    关联至当前工单 <span>↗</span>
+                  </button>
+                  <p
+                    id="evidence-status"
+                    class="form-status"
+                    aria-live="polite"
+                  ></p>
+                </section>
+                <div class="scope-note">
+                  <span>ⓘ</span>
+                  <p>
+                    <strong>视觉只负责看得见的部分</strong
+                    >内部磨损、电气故障与根因，需要适用资料、检查结果和工程师复核。
+                  </p>
+                </div>
+              </aside>
+            </div>
+          </section>
+          <section data-page="overview" class="view" hidden>
+            <div class="summary-grid">
+              <section class="panel summary">
+                <span>当前设备</span><strong id="metric-devices">1</strong
+                ><small>合成资产 · 用于体验流程</small>
+              </section>
+              <section class="panel summary">
+                <span>记录的现场观察</span
+                ><strong id="metric-observations">0</strong
+                ><small>本机数据库持久化</small>
+              </section>
+              <section class="panel summary">
+                <span>已确认视觉证据</span
+                ><strong id="metric-evidence">0</strong
+                ><small>经人工核对后关联</small>
+              </section>
+            </div>
+            <section class="panel">
+              <div class="panel-head">
+                <h2>当前维修任务</h2>
+                <button class="text-button" data-go="diagnosis">
+                  进入排障 →
+                </button>
+              </div>
+              <div id="overview-orders"></div>
+            </section>
+            <div class="onboarding">
+              <div>
+                <span>01 / 采集</span>
+                <h3>从一张现场图片开始</h3>
+                <p>保存影像与检测记录，保留原始观察。</p>
+              </div>
+              <div>
+                <span>02 / 排查</span>
+                <h3>让检查过程可交接</h3>
+                <p>已完成和待确认的信息分别记录。</p>
+              </div>
+              <div>
+                <span>03 / 沉淀</span>
+                <h3>以复核后的经验为依据</h3>
+                <p>当前知识库为合成示例，企业使用前需审核。</p>
+              </div>
+            </div>
+          </section>
+
+          <section data-page="plc" class="view" hidden>
+            <div class="plc-banner">
+              <div>
+                <span class="plc-pill">SOFTWARE TWIN</span
+                ><strong>PLC × 机器人 · 联合排障</strong>
+                <p>
+                  本地软件仿真 · 无实机连接 · 基于规则和工具执行，无需模型密钥
+                </p>
+              </div>
+              <div class="action-row">
+                <button id="plc-attach" class="button button-light" disabled>
+                  关联当前工单 ↗</button
+                ><button id="plc-export" class="button button-light" disabled>
+                  导出诊断包 ↓
+                </button>
+              </div>
+            </div>
+            <div
+              id="plc-message"
+              class="plc-message"
+              role="status"
+              aria-live="polite"
+            >
+              正在加载仿真状态…
+            </div>
+            <div class="plc-layout">
+              <div class="stack">
+                <section class="panel plc-station">
+                  <div class="panel-head">
+                    <h2>
+                      工位信号视图 <span class="caption">STATION 03</span>
+                    </h2>
+                    <span id="plc-revision" class="status neutral">待连接</span>
+                  </div>
+                  <div id="plc-topology" class="plc-topology"></div>
+                  <div id="plc-telemetry" class="plc-telemetry"></div>
+                  <p class="small-note">
+                    当前显示一次采样快照，不会实时跳动；重复诊断同一场景可能得到相同结论。点位为项目自定义仿真编号，握手探针只在内存计算。
+                  </p>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>故障实验台</h2>
+                    <span class="caption">01 / INJECT</span>
+                  </div>
+                  <label class="form-label" for="plc-scenario"
+                    >选择现场情景</label
+                  >
+                  <div class="plc-scenario-row">
+                    <select id="plc-scenario" disabled>
+                      <option>加载中</option></select
+                    ><button
+                      id="plc-inject"
+                      class="button button-light"
+                      disabled
+                    >
+                      载入场景</button
+                    ><button
+                      id="plc-diagnose"
+                      class="button button-primary"
+                      disabled
+                    >
+                      运行诊断 →
+                    </button>
+                  </div>
+                  <p id="plc-scenario-description" class="small-note"></p>
+                  <div
+                    id="plc-action-feedback"
+                    class="plc-action-feedback"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    等待操作。
+                  </div>
+                  <div id="plc-outcome" class="plc-outcome" hidden></div>
+                  <p class="small-note">
+                    载入场景会重置当前仿真状态，已有诊断与修复记录保留。
+                  </p>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>智能体诊断轨迹</h2>
+                    <span class="caption">02 / INVESTIGATE</span>
+                  </div>
+                  <div id="plc-trace" class="plc-trace">
+                    <p class="empty-copy">
+                      点击运行诊断，查看采集、质量检查、信号关联及修复规划。
+                    </p>
+                  </div>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>异常与证据</h2>
+                    <span id="plc-report-version" class="caption"
+                      >等待采样</span
+                    >
+                  </div>
+                  <div id="plc-findings">
+                    <p class="empty-copy">
+                      诊断结果会同时保留依据与下一步检查建议。
+                    </p>
+                  </div>
+                  <details class="plc-details">
+                    <summary>查看原始采样与审核点表</summary>
+                    <pre id="plc-samples">尚未采样</pre>
+                  </details>
+                </section>
+              </div>
+              <aside class="stack">
+                <section class="panel plc-plan-panel">
+                  <div class="panel-head">
+                    <h2>修复工作台</h2>
+                    <span class="caption">03 / REPAIR</span>
+                  </div>
+                  <div id="plc-plan">
+                    <p class="empty-copy">
+                      运行诊断后，生成可核对的配置修改方案。
+                    </p>
+                  </div>
+                  <label class="check-label"
+                    ><input type="checkbox" id="plc-approve" disabled /><span
+                      >我已核对差异，确认仅修改当前软件仿真配置。</span
+                    ></label
+                  ><button
+                    id="plc-execute"
+                    aria-describedby="plc-execute-hint"
+                    class="button button-primary full-width"
+                    disabled
+                  >
+                    确认并执行仿真修复 →
+                  </button>
+                  <p
+                    id="plc-execute-hint"
+                    class="plc-execute-hint"
+                    aria-live="polite"
+                  >
+                    请先运行诊断。
+                  </p>
+                  <div id="plc-validation" aria-live="polite"></div>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>修复与回滚记录</h2>
+                    <span class="caption">AUDIT</span>
+                  </div>
+                  <div id="plc-audit">
+                    <p class="empty-copy">尚无修复记录。</p>
+                  </div>
+                </section>
+                <section class="plc-scope">
+                  <strong>当前能力边界</strong>
+                  <p>
+                    可修复：仿真网关点位映射、心跳超时参数。硬件离线、心跳冻结、联锁断开及握手逻辑问题给出检查建议。
+                  </p>
+                  <p>
+                    规则、点表和基线为本项目仿真定义。接入企业前需绑定实际型号、审核基线、身份权限和现场流程。
+                  </p>
+                </section>
+              </aside>
+            </div>
+          </section>
+          <section data-page="diagnosis" class="view" hidden>
+            <div class="two-column">
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>故障信息</h2>
+                    <span class="status pending">根因待确认</span>
+                  </div>
+                  <label for="fault-description" class="form-label"
+                    >故障现象</label
+                  ><textarea id="fault-description">
+运动时偶发通讯中断，报警原文与具体工况待核实。</textarea
+                  >
+                  <p class="small-note">
+                    可继续采集现场观察，也可明确调用已配置的诊断模型。
+                  </p>
+                  <button class="button button-light" id="run-ai">
+                    调用现有 AI 诊断 ↗
+                  </button>
+                  <p class="small-note">
+                    此操作可能调用 .env 配置的外部模型；知识库包含合成资料。
+                  </p>
+                  <div id="ai-result" hidden></div>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>下一步 · 补齐现场信息</h2>
+                    <span class="step-label">信息采集</span>
+                  </div>
+                  <p class="question">现有记录中，异常与运动状态有关吗？</p>
+                  <p class="small-note">
+                    根据已有记录填写，不要求启动设备复现。
+                  </p>
+                  <div class="radio-list">
+                    <label
+                      ><input
+                        type="radio"
+                        name="observation"
+                        value="已有记录显示：运动或振动时更易出现"
+                      />运动或振动时更易出现</label
+                    ><label
+                      ><input
+                        type="radio"
+                        name="observation"
+                        value="已有记录显示：静止时也会出现"
+                      />静止时也会出现</label
+                    ><label
+                      ><input
+                        type="radio"
+                        name="observation"
+                        value="发生工况暂未核实，需工程师补充"
+                      />暂不清楚，需工程师补充</label
+                    >
+                  </div>
+                  <label class="form-label" for="observation-note"
+                    >其他现场观察</label
+                  ><textarea
+                    id="observation-note"
+                    placeholder="填写已取得的事实、时间、轴号或报警全文。"
+                  ></textarea
+                  ><button class="button button-primary" id="save-observation">
+                    保存现场记录 →
+                  </button>
+                </section>
+              </div>
+              <aside class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>本次排查记录</h2>
+                    <span class="caption">已保存</span>
+                  </div>
+                  <div id="observations-list" class="timeline"></div>
+                </section>
+                <section class="panel">
+                  <h2>进入实际维修前</h2>
+                  <p class="small-note">
+                    确认具体机型、适用版本及现场状态。开柜、拆检、带电检查等作业须按企业规程由具备权限的人员处理。
+                  </p>
+                  <button class="button button-light" data-go="handoff">
+                    整理交接包 ↗
+                  </button>
+                </section>
+              </aside>
+            </div>
+          </section>
+          <section data-page="devices" class="view" hidden>
+            <section class="panel">
+              <div class="panel-head">
+                <h2>设备档案</h2>
+                <span class="status neutral">演示资产</span>
+              </div>
+              <div class="device-detail">
+                <img src="/api/demo/image" alt="合成机器人示意图" />
+                <dl>
+                  <dt>资产编号</dt>
+                  <dd>RB-014</dd>
+                  <dt>设备名称</dt>
+                  <dd>六轴搬运机器人</dd>
+                  <dt>控制器 / 软件</dt>
+                  <dd>SIM-C6 / Demo 1.0</dd>
+                  <dt>安装位置</dt>
+                  <dd>装配一线 · 03 工位</dd>
+                  <dt>运行与隔离状态</dt>
+                  <dd>尚未现场确认</dd>
+                  <dt>资料适用性</dt>
+                  <dd>合成示例，未绑定真实厂家手册</dd>
+                </dl>
+              </div>
+              <button class="button button-primary" data-go="vision">
+                为此设备采集影像 →
+              </button>
+            </section>
+          </section>
+          <section data-page="handoff" class="view" hidden>
+            <div class="two-column">
+              <section class="panel">
+                <div class="panel-head">
+                  <h2>WO-DEMO-014 · 交接包</h2>
+                  <span class="status pending" id="order-status">待排查</span>
+                </div>
+                <div id="handoff-summary"></div>
+                <label class="form-label" for="assignee">拟交接负责人</label
+                ><select id="assignee">
+                  <option>王工 · 设备工程师（演示）</option>
+                  <option>陈工 · 电气工程师（演示）</option></select
+                ><label class="form-label" for="handoff-note"
+                  >补充交接说明</label
+                ><textarea
+                  id="handoff-note"
+                  placeholder="已完成什么、尚缺什么、需要协助的事项。"
+                ></textarea>
+                <div class="action-row">
+                  <button class="button button-primary" id="save-handoff">
+                    保存交接记录 →</button
+                  ><button class="button button-light" id="export-order">
+                    导出交接包 ↓
+                  </button>
+                </div>
+                <p class="small-note">
+                  本地保存，不发送通知；交接不代表已完成维修验证。
+                </p>
+                <p
+                  class="form-status"
+                  id="handoff-status"
+                  aria-live="polite"
+                ></p>
+              </section>
+              <section class="panel">
+                <div class="panel-head">
+                  <h2>已关联视觉证据</h2>
+                  <span class="caption">人工确认</span>
+                </div>
+                <div id="linked-evidence"></div>
+              </section>
+            </div>
+          </section>
+          <section data-page="knowledge" class="view" hidden>
+            <section class="panel">
+              <div class="panel-head">
+                <h2>当前知识资料</h2>
+                <span class="status pending">合成样例 · 待专业审核</span>
+              </div>
+              <p class="small-note">
+                用于验证检索与诊断流程，不能作为实际机器人作业依据。
+              </p>
+              <div id="knowledge-list"></div>
+            </section>
+          </section>
+          <footer class="page-footer">
+            <span>机维 / ROBOT CARE</span
+            ><span>单机开发版 · 图片保存在本机 · 现场操作需专业复核</span
+            ><span id="footer-model">YOLO 适配器</span>
+          </footer>
+        </main>
+      </div>
+    </div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  </body>
+</html>

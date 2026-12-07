@@ -1,0 +1,32 @@
+# ===== robot-maintenance-assistant · Industrial Robot Maintenance Diagnostic Assistant =====
+# Python >= 3.10 | 安装: .venv/Scripts/pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# --- LLM 编排（2026-11 最新稳定线）---
+langchain>=1.0
+langchain-core>=1.8
+langchain-openai>=1.0
+langgraph>=1.2.24
+
+# --- RAG 检索 ---
+langchain-chroma>=1.0
+chromadb>=1.0
+rank-bm25>=0.2.2
+
+# --- Web 服务与演示界面 ---
+fastapi>=0.115
+uvicorn[standard]>=0.30
+streamlit>=1.40
+pillow>=10
+python-multipart>=0.0.18
+
+# --- 数据契约与工程化 ---
+pydantic>=2.9
+pydantic-settings>=2.6
+python-dotenv>=1.0
+loguru>=0.7
+httpx>=0.27
+pypdf>=5.0
+
+# --- 开发工具 ---
+pytest>=8.0
+ruff>=0.8

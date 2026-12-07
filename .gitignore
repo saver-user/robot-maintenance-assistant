@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# 环境与密钥（绝不提交）
+.env
+
+# 运行时产物
+data/chroma/
+evals/reports/
+*.log
+
+# IDE
+.idea/
+.vscode/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 配置备份与开发工具缓存
+.env.bak*
+.workbuddy/
+
+# Workbench local runtime and model weights
+data/workbench/
+data/models/
+.runs/
+
+# Optional browser test dependencies
+node_modules/
+
+# Release hygiene
+.env.*
+!.env.example
+data/feedback*
+*.sqlite*
+*.db
+*.pt
+*.onnx
+backups/
+release/

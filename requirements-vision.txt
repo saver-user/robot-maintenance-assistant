@@ -1,0 +1,4 @@
+# Optional local YOLO inference; CPU torch can be installed from the official CPU index first.
+ultralytics>=8.3,<9
+pillow>=10
+python-multipart>=0.0.18
