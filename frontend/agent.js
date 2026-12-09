@@ -1,8 +1,16 @@
 import { CameraController } from "./camera.js";
 
-export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
+export function initAgent({
+  api,
+  jsonPost,
+  el,
+  toast,
+  formatTime,
+  refresh,
+  getOrderId = () => "WO-DEMO-014",
+}) {
   const $ = (id) => document.getElementById("agent-" + id);
-  const ORDER = "WO-DEMO-014";
+  const currentOrder = () => getOrderId() || "WO-DEMO-014";
   const stages = [
     ["collect", "采集 PLC 与现场观察"],
     ["vision", "纳入影像感知"],
@@ -30,7 +38,8 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
     toast(error.message, true);
   }
   function controls() {
-    $("run").disabled = busy || !context;
+    const locked = busy || loading;
+    $("run").disabled = locked || !context;
     $("run").textContent = busy ? "正在运行统一诊断…" : "运行统一诊断 →";
     for (const id of [
       "scenario",
@@ -44,15 +53,15 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
       "remove-pending",
       "detect-image",
     ])
-      $(id).disabled = busy;
-    $("reviewed").disabled = busy || !!pending;
-    $("send-images").disabled = busy || !$("model").checked;
+      $(id).disabled = locked;
+    $("reviewed").disabled = locked || !!pending;
+    $("send-images").disabled = locked || !$("model").checked;
     $("history")
       .querySelectorAll("button")
-      .forEach((b) => (b.disabled = busy));
+      .forEach((b) => (b.disabled = locked));
     $("images")
       .querySelectorAll("input")
-      .forEach((input) => (input.disabled = busy));
+      .forEach((input) => (input.disabled = locked));
     const repair = job?.result?.repair,
       action = repair?.action;
     const stale =
@@ -177,7 +186,9 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
     });
   }
   async function readContext() {
-    context = await api("/api/agent/context?order_id=" + ORDER);
+    context = await api(
+      "/api/agent/context?order_id=" + encodeURIComponent(currentOrder()),
+    );
     $("scenario").replaceChildren();
     context.plc.scenarios.forEach((s) => {
       const o = el("option", null, s.name);
@@ -232,6 +243,7 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
   async function load() {
     if (loading || busy) return;
     loading = true;
+    controls();
     try {
       await readContext();
       if (!job && context.history.length) {
@@ -342,6 +354,25 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
       refs(card, c.evidence_ids);
       $("candidates").append(card);
     });
+    const partsBox = $("recommended-parts");
+    if (partsBox) {
+      partsBox.replaceChildren();
+      const parts = result.recommended_parts || [];
+      if (parts.length) {
+        const card = el("div", "agent-model-result");
+        card.append(el("h3", null, "适配本机的库存备件参考"));
+        parts.forEach((p) => {
+          card.append(
+            el(
+              "p",
+              "small-note",
+              `${p.sku} · ${p.name}（库存 ${p.stock_qty} ${p.unit}${p.is_low_stock ? " · ⚠低库存" : ""} · 货位 ${p.location || "待登记"}）`,
+            ),
+          );
+        });
+        partsBox.append(card);
+      }
+    }
     $("enhancement").replaceChildren();
     const enhancement = result.enhancement;
     if (enhancement.text) {
@@ -638,6 +669,7 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
     if (description.length < 3)
       return message("请补充至少 3 个字符的故障现象。", true);
     busy = true;
+    $("job-status").textContent = "任务已提交";
     controls();
     $("approve").checked = false;
     try {
@@ -647,10 +679,16 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
         for (const id of selected) {
           const image = images.find((x) => x.id === id);
           if (!image.confirmed) {
-            await jsonPost("/api/orders/" + ORDER + "/evidence/" + id, {
-              confirmed: true,
-              note: "统一智能体任务中人工核对影像；不确认根因。",
-            });
+            await jsonPost(
+              "/api/orders/" +
+                encodeURIComponent(currentOrder()) +
+                "/evidence/" +
+                id,
+              {
+                confirmed: true,
+                note: "统一智能体任务中人工核对影像；不确认根因。",
+              },
+            );
             image.confirmed = true;
           }
         }
@@ -666,7 +704,7 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
       message("任务已提交，正在汇集证据…");
       job = await jsonPost("/api/agent/runs", {
         request_id: crypto.randomUUID(),
-        order_id: ORDER,
+        order_id: currentOrder(),
         description,
         expected_plc_revision: fresh.plant.revision,
         evidence_ids: [...selected],
@@ -760,6 +798,20 @@ export function initAgent({ api, jsonPost, el, toast, formatTime, refresh }) {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) closeCamera();
   });
+  function resetForOrder() {
+    job = null;
+    images = [];
+    selected = new Set();
+    clearPending();
+    localInputChanged = false;
+    $("approve").checked = false;
+    $("reviewed").checked = false;
+    $("result").hidden = true;
+    $("empty").hidden = false;
+    renderImages();
+    renderProgress();
+    load();
+  }
   renderProgress();
-  return { load, closeCamera };
+  return { load, closeCamera, resetForOrder };
 }

@@ -6,15 +6,16 @@ from src.config import settings
 
 
 def get_chat_model(
-    temperature: float = 0.1, *, timeout: float = 60, max_retries: int = 2
+    temperature: float = 0.1, *, timeout: float | None = None, max_retries: int = 2
 ) -> ChatOpenAI:
     """对话模型。低温度保证诊断输出稳定。空 key 用占位符避免构造崩溃（真实调用会 401）。"""
+    effective_timeout = settings.llm_timeout if timeout is None else timeout
     return ChatOpenAI(
         base_url=settings.llm_base_url,
         api_key=settings.llm_api_key or "sk-placeholder-not-set",
         model=settings.llm_model,
         temperature=temperature,
-        timeout=timeout,
+        timeout=effective_timeout,
         max_retries=max_retries,
     )
 
@@ -41,6 +42,6 @@ def get_vision_model() -> ChatOpenAI:
         api_key=settings.vision_api_key,
         model=settings.vision_model,
         temperature=0.1,
-        timeout=30,
-        max_retries=0,
+        timeout=settings.vision_timeout,
+        max_retries=1,
     )

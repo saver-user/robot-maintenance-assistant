@@ -101,7 +101,12 @@ after(async () => {
     path.dirname(path.resolve(temp)) === path.resolve(os.tmpdir()) &&
     path.basename(temp).startsWith("robot-camera-test-")
   ) {
-    await fs.rm(temp, { recursive: true, force: true });
+    await fs.rm(temp, {
+      recursive: true,
+      force: true,
+      maxRetries: 15,
+      retryDelay: 200,
+    });
   }
 });
 

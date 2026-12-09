@@ -23,11 +23,13 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    llm_timeout: float = 90.0
 
     # --- 可选原图理解；仅用户明确启用时发送原图 ---
     vision_base_url: str = ""
     vision_api_key: str = ""
     vision_model: str = ""
+    vision_timeout: float = 60.0
 
     # --- Embedding 模型（独立配置，默认 DashScope 兼容接口）---
     embedding_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"

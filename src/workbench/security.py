@@ -6,16 +6,18 @@ import json
 import os
 import secrets
 import time
+from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.config import settings
 
 COOKIE = "maintenance_session"
 ROLES = {"viewer", "operator", "engineer", "admin"}
+REPAIR_PATH_PATTERN = r"^/api/(plc|agent)/(runs|actions)/[a-zA-Z0-9_-]+/(execute|rollback)$"
 
 
 def enabled():
@@ -60,6 +62,14 @@ def setup(db):
     CREATE TABLE IF NOT EXISTS security_approvals (
       id TEXT PRIMARY KEY, path TEXT NOT NULL, revision INTEGER NOT NULL,
       reviewer TEXT NOT NULL, expires REAL NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS security_approval_requests (
+      id TEXT PRIMARY KEY, path TEXT NOT NULL, expected_revision INTEGER NOT NULL,
+      order_id TEXT NOT NULL DEFAULT '', action_type TEXT NOT NULL DEFAULT 'execute',
+      summary TEXT NOT NULL DEFAULT '', diff_payload TEXT NOT NULL DEFAULT '{}',
+      requester TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      reviewer TEXT NOT NULL DEFAULT '', review_note TEXT NOT NULL DEFAULT '',
+      approval_id TEXT NOT NULL DEFAULT '', expires REAL NOT NULL,
+      created_at REAL NOT NULL, reviewed_at REAL);
     CREATE TABLE IF NOT EXISTS security_audit (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL,
       previous_hash TEXT NOT NULL, hash TEXT NOT NULL);
@@ -81,8 +91,63 @@ def provision(connect, username, password, role):
             )
             db.execute("DELETE FROM security_sessions WHERE username=?", (username,))
             db.execute("DELETE FROM security_approvals WHERE reviewer=?", (username,))
+            db.execute(
+                "UPDATE security_approval_requests SET status='revoked' "
+                "WHERE reviewer=? AND status='approved'",
+                (username,),
+            )
     finally:
         db.close()
+
+
+def _audit_action_label(method: str, path: str) -> str:
+    if path == "/api/security/login":
+        return "实名登录"
+    if path == "/api/security/logout":
+        return "退出登录"
+    if path.startswith("/api/security/approval-requests") and path.endswith("/decide"):
+        return "双人审批决议"
+    if path == "/api/security/approval-requests":
+        return "发起双人修复审批"
+    if path == "/api/security/approvals":
+        return "签发修复审批码"
+    if path.startswith("/api/security/users"):
+        return "管理员账号治理"
+    if path.endswith("/execute"):
+        return "执行仿真修复"
+    if path.endswith("/rollback"):
+        return "执行配置回滚"
+    if path.endswith("/safety-checks"):
+        return "提交 LOTO 安全前检"
+    if path.endswith("/close"):
+        return "试机验证与工单闭环"
+    if path.endswith("/reopen"):
+        return "工单复发重开"
+    if path.endswith("/handoff"):
+        return "工单跨班次交接"
+    if path.startswith("/api/devices"):
+        return "设备档案变更"
+    if path.startswith("/api/vision/dataset/export"):
+        return "导出工业 YOLO 训练集"
+    if path.startswith("/api/parts") and path.endswith("/restock"):
+        return "备件入库补货"
+    if path.startswith("/api/parts"):
+        return "备件台账维护"
+    if path.endswith("/parts"):
+        return "工单领用备件"
+    if path.startswith("/api/pm/plans") and path.endswith("/execute"):
+        return "执行 TPM 点检保养"
+    if path.startswith("/api/pm/plans"):
+        return "维护 TPM 保养计划"
+    if path == "/api/knowledge/upload":
+        return "上传企业知识文档"
+    if path.startswith("/api/knowledge/cases/") and path.endswith("/publish"):
+        return "审核发布经验案例"
+    if path.startswith("/api/knowledge/cases/") and path.endswith("/withdraw"):
+        return "撤回经验案例"
+    if path == "/api/knowledge/cases":
+        return "起草经验案例"
+    return f"{method} {path}"
 
 
 def audit(db, actor, method, path, status):
@@ -92,9 +157,17 @@ def audit(db, actor, method, path, status):
     ).fetchone()
     previous = previous[0] if previous else "0" * 64
     payload = json.dumps(
-        {"at": time.time(), "actor": actor, "method": method, "path": path, "status": status},
+        {
+            "at": time.time(),
+            "actor": actor,
+            "method": method,
+            "path": path,
+            "status": status,
+            "action": _audit_action_label(method, path),
+        },
         sort_keys=True,
         separators=(",", ":"),
+        ensure_ascii=False,
     )
     digest = hashlib.sha256((previous + payload).encode()).hexdigest()
     db.execute(
@@ -110,10 +183,38 @@ class Login(BaseModel):
 
 
 class Approval(BaseModel):
-    path: str = Field(
-        pattern=r"^/api/(plc|agent)/(runs|actions)/[a-zA-Z0-9_-]+/(execute|rollback)$"
-    )
+    path: str = Field(pattern=REPAIR_PATH_PATTERN)
     expected_revision: int = Field(ge=1)
+
+
+class ApprovalRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(pattern=REPAIR_PATH_PATTERN)
+    expected_revision: int = Field(ge=1)
+    order_id: str = Field(default="", max_length=80)
+    action_type: Literal["execute", "rollback"] = "execute"
+    summary: str = Field(min_length=2, max_length=500)
+    diff_payload: dict = Field(default_factory=dict)
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "reject"]
+    review_note: str = Field(default="", max_length=500)
+
+
+class AdminUserCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(pattern=r"^[a-zA-Z0-9_.-]{2,80}$")
+    password: str = Field(min_length=12, max_length=256)
+    role: Literal["viewer", "operator", "engineer", "admin"]
+
+
+class AdminUserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["viewer", "operator", "engineer", "admin"] | None = None
+    active: bool | None = None
+    password: str | None = Field(default=None, min_length=12, max_length=256)
 
 
 def install(app, connect):
@@ -164,11 +265,27 @@ def install(app, connect):
                     error = "会话校验失败，请重新登录"
                 elif mutating:
                     role = user["role"]
-                    repair = path.endswith(("/execute", "/rollback"))
+                    repair = path.startswith(("/api/plc/", "/api/agent/")) and path.endswith(
+                        ("/execute", "/rollback")
+                    )
                     if path == "/api/security/logout":
                         pass
+                    elif path.startswith("/api/security/users"):
+                        if role != "admin":
+                            error = "需要系统管理员权限"
                     elif (
-                        path.startswith("/api/security/") or path.startswith("/api/plc/") or repair
+                        path.startswith("/api/security/")
+                        or path.startswith("/api/plc/")
+                        or path.startswith("/api/devices")
+                        or path.startswith("/api/vision/dataset/")
+                        or path.startswith("/api/parts")
+                        or (path.startswith("/api/pm/plans") and not path.endswith("/execute"))
+                        or path == "/api/knowledge/upload"
+                        or (
+                            path.startswith("/api/knowledge/cases/")
+                            and path.endswith(("/publish", "/withdraw"))
+                        )
+                        or repair
                     ):
                         if role not in {"engineer", "admin"}:
                             error = "需要工程师权限"
@@ -195,6 +312,12 @@ def install(app, connect):
                                     "UPDATE security_approvals SET used=1 WHERE id=? AND used=0",
                                     (approval_id,),
                                 ).rowcount
+                                if updated == 1:
+                                    db.execute(
+                                        "UPDATE security_approval_requests SET status='executed' "
+                                        "WHERE approval_id=?",
+                                        (approval_id,),
+                                    )
                             if updated != 1:
                                 error = "审批已使用"
                 response = (
@@ -303,8 +426,308 @@ def install(app, connect):
         finally:
             db.close()
 
+    @app.get("/api/security/approval-requests")
+    def list_approval_requests(request: Request):
+        db = connect()
+        try:
+            setup(db)
+            user = identity(request, db)
+            if not user or user["role"] not in {"engineer", "admin"}:
+                raise HTTPException(403, "需要工程师权限")
+            now_ts = time.time()
+            with db:
+                db.execute(
+                    "UPDATE security_approval_requests SET status='expired' "
+                    "WHERE status IN ('pending','approved') AND expires<=?",
+                    (now_ts,),
+                )
+            rows = db.execute(
+                "SELECT r.*, a.used AS approval_used, a.expires AS approval_expires "
+                "FROM security_approval_requests r "
+                "LEFT JOIN security_approvals a ON a.id = r.approval_id "
+                "ORDER BY r.created_at DESC LIMIT 100"
+            ).fetchall()
+            items = []
+            pending_for_me = 0
+            me_name = user["username"]
+            for row in rows:
+                status_val = row["status"]
+                if status_val == "approved" and (
+                    row["approval_used"] == 1
+                    or (row["approval_expires"] is not None and row["approval_expires"] <= now_ts)
+                ):
+                    status_val = "executed" if row["approval_used"] == 1 else "expired"
+                can_review = status_val == "pending" and row["requester"] != me_name
+                if can_review:
+                    pending_for_me += 1
+                can_execute = (
+                    status_val == "approved"
+                    and row["requester"] == me_name
+                    and row["approval_used"] == 0
+                    and (row["approval_expires"] or 0) > now_ts
+                )
+                items.append(
+                    {
+                        "id": row["id"],
+                        "path": row["path"],
+                        "expected_revision": row["expected_revision"],
+                        "order_id": row["order_id"],
+                        "action_type": row["action_type"],
+                        "summary": row["summary"],
+                        "diff_payload": json.loads(row["diff_payload"] or "{}"),
+                        "requester": row["requester"],
+                        "status": status_val,
+                        "reviewer": row["reviewer"],
+                        "review_note": row["review_note"],
+                        "approval_id": row["approval_id"]
+                        if me_name in {row["requester"], row["reviewer"]}
+                        else "",
+                        "expires": row["expires"],
+                        "created_at": row["created_at"],
+                        "reviewed_at": row["reviewed_at"],
+                        "can_review": can_review,
+                        "can_execute": can_execute,
+                    }
+                )
+            return {"requests": items, "pending_for_me": pending_for_me}
+        finally:
+            db.close()
+
+    @app.post("/api/security/approval-requests", status_code=201)
+    def create_approval_request(body: ApprovalRequestCreate, request: Request):
+        db = connect()
+        try:
+            setup(db)
+            user = identity(request, db)
+            if not user or user["role"] not in {"engineer", "admin"}:
+                raise HTTPException(403, "需要工程师权限")
+            now_ts = time.time()
+            existing = db.execute(
+                "SELECT * FROM security_approval_requests "
+                "WHERE path=? AND expected_revision=? AND requester=? "
+                "AND status='pending' AND expires>?",
+                (body.path, body.expected_revision, user["username"], now_ts),
+            ).fetchone()
+            if existing:
+                return {
+                    "id": existing["id"],
+                    "status": existing["status"],
+                    "requester": existing["requester"],
+                    "already_pending": True,
+                }
+            req_id = secrets.token_urlsafe(12)
+            with db:
+                db.execute(
+                    """INSERT INTO security_approval_requests
+                    (id, path, expected_revision, order_id, action_type, summary, diff_payload,
+                     requester, status, expires, created_at)
+                    VALUES (?,?,?,?,?,?,?,?,'pending',?,?)""",
+                    (
+                        req_id,
+                        body.path,
+                        body.expected_revision,
+                        body.order_id.strip(),
+                        body.action_type,
+                        body.summary.strip(),
+                        json.dumps(body.diff_payload, ensure_ascii=False),
+                        user["username"],
+                        now_ts + 600,
+                        now_ts,
+                    ),
+                )
+            return {
+                "id": req_id,
+                "status": "pending",
+                "requester": user["username"],
+                "expires_in": 600,
+                "already_pending": False,
+            }
+        finally:
+            db.close()
+
+    @app.post("/api/security/approval-requests/{req_id}/decide")
+    def decide_approval_request(req_id: str, body: ApprovalDecision, request: Request):
+        db = connect()
+        try:
+            setup(db)
+            user = identity(request, db)
+            if not user or user["role"] not in {"engineer", "admin"}:
+                raise HTTPException(403, "需要工程师权限")
+            now_ts = time.time()
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute(
+                    "SELECT * FROM security_approval_requests WHERE id=?", (req_id,)
+                ).fetchone()
+                if not row:
+                    raise HTTPException(404, "审批申请不存在")
+                if row["requester"] == user["username"]:
+                    raise HTTPException(403, "双人复核规则：不能审批自己发起的修复申请")
+                if row["status"] != "pending":
+                    raise HTTPException(409, "该审批申请已处理或已失效")
+                if row["expires"] <= now_ts:
+                    db.execute(
+                        "UPDATE security_approval_requests SET status='expired' WHERE id=?",
+                        (req_id,),
+                    )
+                    raise HTTPException(409, "审批申请已超过 10 分钟有效期，请重新发起")
+                if body.decision == "reject":
+                    db.execute(
+                        "UPDATE security_approval_requests "
+                        "SET status='rejected', reviewer=?, review_note=?, "
+                        "reviewed_at=? WHERE id=?",
+                        (user["username"], body.review_note.strip(), now_ts, req_id),
+                    )
+                    return {
+                        "id": req_id,
+                        "status": "rejected",
+                        "reviewer": user["username"],
+                    }
+                approval_id = secrets.token_urlsafe(24)
+                approval_expires = now_ts + 300
+                db.execute(
+                    "INSERT INTO security_approvals VALUES (?,?,?,?,?,0)",
+                    (
+                        approval_id,
+                        row["path"],
+                        row["expected_revision"],
+                        user["username"],
+                        approval_expires,
+                    ),
+                )
+                db.execute(
+                    "UPDATE security_approval_requests "
+                    "SET status='approved', reviewer=?, review_note=?, approval_id=?, "
+                    "expires=?, reviewed_at=? WHERE id=?",
+                    (
+                        user["username"],
+                        body.review_note.strip(),
+                        approval_id,
+                        approval_expires,
+                        now_ts,
+                        req_id,
+                    ),
+                )
+                return {
+                    "id": req_id,
+                    "status": "approved",
+                    "reviewer": user["username"],
+                    "approval_id": approval_id,
+                    "expires_in": 300,
+                }
+        finally:
+            db.close()
+
+    @app.get("/api/security/users")
+    def list_users(request: Request):
+        db = connect()
+        try:
+            setup(db)
+            user = identity(request, db)
+            if not user or user["role"] != "admin":
+                raise HTTPException(403, "需要系统管理员权限")
+            now_ts = time.time()
+            sessions = {
+                r["username"]: r["cnt"]
+                for r in db.execute(
+                    "SELECT username, COUNT(*) AS cnt FROM security_sessions "
+                    "WHERE expires>? GROUP BY username",
+                    (now_ts,),
+                ).fetchall()
+            }
+            rows = db.execute(
+                "SELECT username, role, active FROM security_users ORDER BY username"
+            ).fetchall()
+            return {
+                "users": [
+                    {
+                        "username": r["username"],
+                        "role": r["role"],
+                        "active": bool(r["active"]),
+                        "active_sessions": sessions.get(r["username"], 0),
+                    }
+                    for r in rows
+                ]
+            }
+        finally:
+            db.close()
+
+    @app.post("/api/security/users", status_code=201)
+    def create_user(body: AdminUserCreate, request: Request):
+        db = connect()
+        try:
+            setup(db)
+            user = identity(request, db)
+            if not user or user["role"] != "admin":
+                raise HTTPException(403, "需要系统管理员权限")
+            if db.execute(
+                "SELECT 1 FROM security_users WHERE username=?", (body.username,)
+            ).fetchone():
+                raise HTTPException(409, f"账号 {body.username} 已存在")
+            with db:
+                db.execute(
+                    "INSERT INTO security_users VALUES (?,?,?,1)",
+                    (body.username, password_hash(body.password), body.role),
+                )
+            return {"username": body.username, "role": body.role, "active": True}
+        finally:
+            db.close()
+
+    @app.patch("/api/security/users/{username}")
+    def update_user(username: str, body: AdminUserUpdate, request: Request):
+        db = connect()
+        try:
+            setup(db)
+            actor = identity(request, db)
+            if not actor or actor["role"] != "admin":
+                raise HTTPException(403, "需要系统管理员权限")
+            target = db.execute(
+                "SELECT username, role, active FROM security_users WHERE username=?",
+                (username,),
+            ).fetchone()
+            if not target:
+                raise HTTPException(404, "账号不存在")
+            next_role = body.role if body.role is not None else target["role"]
+            next_active = body.active if body.active is not None else bool(target["active"])
+            if username == actor["username"] and (not next_active or next_role != "admin"):
+                raise HTTPException(409, "不能停用当前登录的管理员或降低自身管理员角色")
+            if target["role"] == "admin" and target["active"] == 1 and (
+                next_role != "admin" or not next_active
+            ):
+                active_admins = db.execute(
+                    "SELECT COUNT(*) FROM security_users WHERE role='admin' AND active=1"
+                ).fetchone()[0]
+                if active_admins <= 1:
+                    raise HTTPException(409, "系统至少需保留一位活跃管理员账号")
+            with db:
+                if body.password is not None:
+                    db.execute(
+                        "UPDATE security_users SET password_hash=?, role=?, active=? "
+                        "WHERE username=?",
+                        (password_hash(body.password), next_role, int(next_active), username),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE security_users SET role=?, active=? WHERE username=?",
+                        (next_role, int(next_active), username),
+                    )
+                db.execute("DELETE FROM security_sessions WHERE username=?", (username,))
+                db.execute("DELETE FROM security_approvals WHERE reviewer=?", (username,))
+                db.execute(
+                    "UPDATE security_approval_requests SET status='revoked' "
+                    "WHERE reviewer=? AND status='approved'",
+                    (username,),
+                )
+            return {"username": username, "role": next_role, "active": next_active}
+        finally:
+            db.close()
+
     @app.get("/api/security/audit")
-    def audit_log(request: Request):
+    def audit_log(
+        request: Request,
+        actor: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+    ):
         db = connect()
         try:
             user = identity(request, db)
@@ -322,11 +745,24 @@ def install(app, connect):
                     )
                 )
                 previous = row["hash"]
+            filtered = rows
+            if actor or q:
+                actor_l = (actor or "").strip().lower()
+                q_l = (q or "").strip().lower()
+                filtered = []
+                for row in rows:
+                    text = row["payload"].lower()
+                    if actor_l and f'"actor":"{actor_l}' not in text:
+                        continue
+                    if q_l and q_l not in text:
+                        continue
+                    filtered.append(row)
             return {
                 "valid_chain": valid,
                 "head": previous,
-                "entries": rows[-500:],
+                "entries": filtered[-500:],
                 "total": len(rows),
+                "filtered_total": len(filtered),
                 "notice": "本地哈希链可检测修改；需外部保存链头检测整库替换",
             }
         finally:

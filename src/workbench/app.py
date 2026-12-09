@@ -23,8 +23,26 @@ from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from pydantic import AwareDatetime, BaseModel, Field
 
 from src.workbench.agent import AgentService, build_agent_router
+from src.workbench.factory import (
+    build_factory_router,
+    enrich_orders,
+    ensure_factory_tables,
+    list_devices,
+)
+from src.workbench.knowledge import build_knowledge_router, ensure_knowledge_tables
+from src.workbench.operations import (
+    build_dashboard_summary,
+    build_operations_router,
+    ensure_operations_tables,
+)
 from src.workbench.plc import PLCService, build_router
 from src.workbench.security import install as install_security
+from src.workbench.vision import (
+    build_vision_router,
+    enrich_detection,
+    ensure_vision_tables,
+    inspect_model_capabilities,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = Path(os.environ.get("WORKBENCH_DATA_DIR", ROOT / "data" / "workbench"))
@@ -79,33 +97,52 @@ def connection():
                 now(),
             ),
         )
+    ensure_factory_tables(db, now)
+    ensure_vision_tables(db)
+    ensure_operations_tables(db, now)
+    ensure_knowledge_tables(db)
     db.commit()
     return db
 
 
 install_security(app, connection)
 
+app.include_router(build_factory_router(connection, now))
+app.include_router(build_vision_router(connection, now, lambda: RUNTIME, lambda: MODEL_PATH))
+app.include_router(build_operations_router(connection, now))
+app.include_router(
+    build_knowledge_router(connection, now, lambda: RUNTIME, lambda: ROOT / "data" / "knowledge")
+)
 plc_service = PLCService(connection, now)
 app.include_router(build_router(connection, now, plc_service))
 agent_service = AgentService(connection, now, plc_service, lambda: RUNTIME / "uploads")
 app.include_router(build_agent_router(agent_service))
 
 
-def order_exists(db, order_id):
-    if not db.execute("SELECT 1 FROM orders WHERE id=?", (order_id,)).fetchone():
+def order_exists(db, order_id, *, allow_closed: bool = True):
+    row = db.execute("SELECT status FROM orders WHERE id=?", (order_id,)).fetchone()
+    if not row:
         raise HTTPException(404, "工单不存在")
+    if not allow_closed and row["status"] == "已关闭":
+        raise HTTPException(409, "已关闭工单不可修改，请先发起复发重开")
 
 
 def model_status():
     installed = importlib.util.find_spec("ultralytics") is not None
+    caps = inspect_model_capabilities(MODEL_PATH, _MODEL)
     return {
         "installed": installed,
         "weights_present": MODEL_PATH.is_file(),
         "ready": installed and MODEL_PATH.is_file() and not _MODEL_FAILURE,
         "loaded": _MODEL is not None,
         "model": MODEL_PATH.name,
-        "scope": "通用目标检测；当前权重未训练工业机器人缺陷类别",
+        "scope": caps["scope"],
         "classes_note": "识别框分数不是故障概率；未检测到目标不代表设备正常",
+        "model_kind": caps["model_kind"],
+        "industrial_ready": caps["industrial_ready"],
+        "loaded_class_count": caps["loaded_class_count"],
+        "matched_industrial_classes": caps["matched_industrial_classes"],
+        "defect_classes": caps["defect_classes"],
     }
 
 
@@ -122,33 +159,39 @@ def health():
 def bootstrap():
     db = connection()
     try:
-        orders = [dict(r) for r in db.execute("SELECT * FROM orders ORDER BY created_at DESC")]
+        devices = list_devices(db)
+        orders = enrich_orders(db)
         obs = [dict(r) for r in db.execute("SELECT * FROM observations ORDER BY created_at")]
         evidence = [
             {**dict(r), "payload": json.loads(r["payload"])}
             for r in db.execute("SELECT * FROM evidence ORDER BY created_at DESC")
         ]
         handoffs = [dict(r) for r in db.execute("SELECT * FROM handoffs ORDER BY created_at DESC")]
+        handoff_logs = [
+            dict(r) for r in db.execute("SELECT * FROM handoff_logs ORDER BY created_at DESC")
+        ]
+        safety_checks = [
+            {**dict(r), "passed": bool(r["passed"])}
+            for r in db.execute("SELECT * FROM safety_checks ORDER BY created_at DESC")
+        ]
+        diagnostic_checks = [
+            dict(r) for r in db.execute("SELECT * FROM diagnostic_checks ORDER BY created_at DESC")
+        ]
+        dashboard = build_dashboard_summary(db)
     finally:
         db.close()
     return {
-        "devices": [
-            {
-                "id": "RB-014",
-                "name": "六轴搬运机器人",
-                "line": "装配一线 · 03 工位",
-                "controller": "SIM-C6",
-                "firmware": "Demo 1.0",
-                "status": "现场状态待确认",
-                "synthetic": True,
-            }
-        ],
+        "devices": devices,
         "orders": orders,
         "observations": obs,
         "evidence": evidence,
         "handoffs": handoffs,
+        "handoff_logs": handoff_logs,
+        "safety_checks": safety_checks,
+        "diagnostic_checks": diagnostic_checks,
+        "dashboard": dashboard,
         "vision": model_status(),
-        "synthetic": True,
+        "synthetic": all(d.get("synthetic") for d in devices),
     }
 
 
@@ -163,7 +206,7 @@ def add_observation(order_id: str, body: ObservationRequest):
         raise HTTPException(422, "观察记录不能为空")
     db = connection()
     try:
-        order_exists(db, order_id)
+        order_exists(db, order_id, allow_closed=False)
         existing = db.execute(
             "SELECT order_id,text FROM observations WHERE id=?", (body.id,)
         ).fetchone()
@@ -182,6 +225,12 @@ def add_observation(order_id: str, body: ObservationRequest):
 class HandoffRequest(BaseModel):
     assignee: str = Field(min_length=1, max_length=80)
     note: str = Field(default="", max_length=4000)
+    allow_multiple: bool = False
+    request_id: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    shift: str = Field(default="", max_length=40)
+    from_assignee: str = Field(default="", max_length=80)
+    completed_work: str = Field(default="", max_length=2000)
+    pending_items: str = Field(default="", max_length=2000)
 
 
 @app.post("/api/orders/{order_id}/handoff")
@@ -190,17 +239,48 @@ def handoff(order_id: str, body: HandoffRequest):
         raise HTTPException(422, "请选择负责人")
     db = connection()
     try:
-        order_exists(db, order_id)
+        order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+        if not order:
+            raise HTTPException(404, "工单不存在")
+        if order["status"] == "已关闭":
+            raise HTTPException(409, "已关闭工单不可交接，请发起复发重开")
         previous = db.execute("SELECT * FROM handoffs WHERE order_id=?", (order_id,)).fetchone()
-        if previous:
+        if previous and not body.allow_multiple:
             return {"saved": True, "id": previous["id"], "already_handed_off": True}
+        if body.request_id:
+            dup = db.execute(
+                "SELECT id FROM handoff_logs WHERE request_id=?", (body.request_id,)
+            ).fetchone()
+            if dup:
+                return {"saved": True, "id": dup["id"], "already_handed_off": True}
         entry = uuid.uuid4().hex
+        ts = now()
+        from_user = body.from_assignee.strip() or order["assignee"]
         db.execute(
-            "INSERT INTO handoffs VALUES (?,?,?,?,?)",
-            (entry, order_id, body.assignee, body.note, now()),
+            "INSERT OR REPLACE INTO handoffs VALUES (?,?,?,?,?)",
+            (entry, order_id, body.assignee.strip(), body.note, ts),
         )
         db.execute(
-            "UPDATE orders SET status=?,assignee=? WHERE id=?", ("待复核", body.assignee, order_id)
+            """INSERT INTO handoff_logs
+            (id, request_id, order_id, shift, from_assignee, to_assignee,
+             completed_work, pending_items, note, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (
+                entry,
+                body.request_id,
+                order_id,
+                body.shift.strip(),
+                from_user,
+                body.assignee.strip(),
+                body.completed_work.strip(),
+                body.pending_items.strip(),
+                body.note.strip(),
+                ts,
+            ),
+        )
+        db.execute(
+            "UPDATE orders SET status=?,assignee=? WHERE id=?",
+            ("待复核", body.assignee.strip(), order_id),
         )
         db.commit()
     finally:
@@ -255,12 +335,14 @@ def predict(image, confidence):
             for box in result.boxes:
                 class_id = int(box.cls.item())
                 detections.append(
-                    {
-                        "class_id": class_id,
-                        "label": str(result.names[class_id]),
-                        "score": round(float(box.conf.item()), 4),
-                        "bbox": [round(float(v), 5) for v in box.xyxyn[0].tolist()],
-                    }
+                    enrich_detection(
+                        {
+                            "class_id": class_id,
+                            "label": str(result.names[class_id]),
+                            "score": round(float(box.conf.item()), 4),
+                            "bbox": [round(float(v), 5) for v in box.xyxyn[0].tolist()],
+                        }
+                    )
                 )
         except Exception as exc:
             logger.exception("YOLO inference failed")
@@ -293,9 +375,12 @@ def detect(
     evidence_id = uuid.uuid4().hex
     filename = evidence_id + ".jpg"
     image.save(uploads / filename, "JPEG", quality=90)
+    status_meta = model_status()
     payload = {
         "id": evidence_id,
         "mode": "yolo",
+        "model_kind": status_meta["model_kind"],
+        "industrial_ready": status_meta["industrial_ready"],
         "synthetic": synthetic,
         "capture": {
             "source": "demo" if synthetic else capture_source,
@@ -307,9 +392,14 @@ def detect(
         "height": image.height,
         "threshold": confidence,
         "detections": detections,
+        "manual_annotations": [],
         "elapsed_ms": elapsed,
         "image_url": "/api/evidence/" + evidence_id + "/image",
-        "notice": "通用模型输出，非工业缺陷诊断；无检测结果不代表无故障",
+        "notice": (
+            "工业缺陷专用权重推理结果，仍须结合人工核对与现场实测；无检出不代表无内部故障"
+            if status_meta["industrial_ready"]
+            else "通用 COCO 模型输出，不能识别机械/电气故障；请手工框选缺陷或切换工业微调权重"
+        ),
     }
     db = connection()
     try:
@@ -346,7 +436,7 @@ def confirm_evidence(order_id: str, evidence_id: str, body: ConfirmEvidence):
         raise HTTPException(422, "请先核对原图并确认观察")
     db = connection()
     try:
-        order_exists(db, order_id)
+        order_exists(db, order_id, allow_closed=False)
         row = db.execute("SELECT * FROM evidence WHERE id=?", (evidence_id,)).fetchone()
         if not row:
             raise HTTPException(404, "证据不存在")
@@ -436,6 +526,8 @@ def demo_detection():
 
 class AIRequest(BaseModel):
     description: str = Field(min_length=3, max_length=6000)
+    robot_model: str | None = Field(default=None, max_length=80)
+    order_id: str | None = Field(default=None, max_length=80)
 
 
 @app.post("/api/diagnosis")
@@ -445,27 +537,30 @@ def ai_diagnosis(body: AIRequest):
 
     if not diagnosis_ready():
         raise HTTPException(503, "尚未配置诊断模型，请先使用现场信息采集流程")
+    robot_model = (body.robot_model or "").strip() or "generic-six-axis"
+    if not body.robot_model and body.order_id:
+        db = connection()
+        try:
+            row = db.execute(
+                """SELECT d.model FROM orders o
+                JOIN devices d ON d.id = o.device WHERE o.id=?""",
+                (body.order_id,),
+            ).fetchone()
+            if row and row["model"]:
+                robot_model = row["model"]
+        finally:
+            db.close()
     try:
         from src.agent.graph import run_diagnosis
         from src.schemas import DiagnosisRequest
 
-        result = run_diagnosis(DiagnosisRequest(fault_description=body.description))
+        result = run_diagnosis(
+            DiagnosisRequest(fault_description=body.description, robot_model=robot_model)
+        )
         return {**result, "notice": "现有知识库含合成样例，诊断必须人工复核，不能直接用于现场操作"}
     except Exception as exc:
         logger.exception("Diagnosis failed")
         raise HTTPException(502, "诊断服务暂不可用，现场记录已保留，请稍后重试") from exc
-
-
-@app.get("/api/knowledge")
-def knowledge():
-    items = []
-    for name in ("maintenance_manual_sample.md", "fault_codes.json", "work_orders.json"):
-        path = ROOT / "data" / "knowledge" / name
-        if path.is_file():
-            text = path.read_text(encoding="utf-8")
-            count = len(json.loads(text)) if name.endswith(".json") else None
-            items.append({"name": name, "count": count, "synthetic": True, "excerpt": text[:1800]})
-    return {"items": items, "notice": "合成示例知识，尚未经厂家或现场工程师核准"}
 
 
 app.mount("/static", StaticFiles(directory=str(FRONTEND)), name="frontend")

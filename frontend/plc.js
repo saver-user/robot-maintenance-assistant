@@ -1,6 +1,15 @@
 // Tool-driven, offline PLC twin. All displayed telemetry is explicitly simulated.
-export function initPLC({ api, jsonPost, el, toast, formatTime, refresh }) {
+export function initPLC({
+  api,
+  jsonPost,
+  el,
+  toast,
+  formatTime,
+  refresh,
+  getOrderId = () => "WO-DEMO-014",
+}) {
   const $ = (id) => document.getElementById(id);
+  const currentOrder = () => getOrderId() || "WO-DEMO-014";
   let data = null;
   let report = null;
   let busy = false;
@@ -576,10 +585,13 @@ export function initPLC({ api, jsonPost, el, toast, formatTime, refresh }) {
         "\n" +
         report.findings.map((f) => f.title + "：" + f.evidence).join("\n") +
         "\n仅为软件仿真，无实机采样。";
-      await jsonPost("/api/orders/WO-DEMO-014/observations", {
-        id: "plc-" + report.id,
-        text,
-      });
+      await jsonPost(
+        "/api/orders/" + encodeURIComponent(currentOrder()) + "/observations",
+        {
+          id: "plc-" + report.id,
+          text,
+        },
+      );
       await refresh();
       return "PLC 仿真诊断摘要已关联当前工单，可在排障工作台和交接包查看。";
     }, "保存至工单…"),
@@ -588,7 +600,7 @@ export function initPLC({ api, jsonPost, el, toast, formatTime, refresh }) {
     if (!data) return;
     const payload = {
       exported_at: new Date().toISOString(),
-      order_id: "WO-DEMO-014",
+      order_id: currentOrder(),
       scope: "PLC 软件仿真；最近 10 次诊断、20 次修复；无实机连接",
       ...data,
     };

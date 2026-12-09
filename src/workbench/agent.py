@@ -287,10 +287,39 @@ class AgentService:
             self.save(job)
 
         try:
-            state = workflow.run_workflow(job["context"], self.plc, emit, self.image)
+            run_context = dict(job["context"])
+            run_context["runtime_dir"] = str(self.uploads().parent)
+            try:
+                db = self.connect()
+                try:
+                    dev_row = db.execute(
+                        "SELECT model FROM devices WHERE id=?",
+                        (job["context"]["order"]["device"],),
+                    ).fetchone()
+                    if dev_row and dev_row["model"]:
+                        run_context["robot_model"] = dev_row["model"]
+                finally:
+                    db.close()
+            except Exception:  # noqa: BLE001
+                pass
+            state = workflow.run_workflow(run_context, self.plc, emit, self.image)
+            result = state["result"]
+            try:
+                from src.workbench.operations import recommend_parts_for_device
+
+                db = self.connect()
+                try:
+                    kw = job["context"]["description"] + " " + result.get("summary", "")
+                    result["recommended_parts"] = recommend_parts_for_device(
+                        db, job["context"]["order"]["device"], kw
+                    )
+                finally:
+                    db.close()
+            except Exception:  # noqa: BLE001
+                result["recommended_parts"] = []
             job.update(
                 status="completed",
-                result=state["result"],
+                result=result,
                 trace=state["trace"],
                 completed_at=self.now(),
             )

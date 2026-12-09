@@ -1,12 +1,13 @@
 import { initSecurity } from "./security.js";
 await initSecurity();
 import { CameraController } from "./camera.js";
-import { initPLC } from "./plc.js?v=0.5.0";
-import { initAgent } from "./agent.js?v=0.5.0";
+import { initPLC } from "./plc.js?v=0.9.1";
+import { initAgent } from "./agent.js?v=0.9.1";
 
 ("use strict");
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => [...document.querySelectorAll(s)];
+const urlParams = new URLSearchParams(location.search);
 const state = {
   data: null,
   result: null,
@@ -17,8 +18,15 @@ const state = {
   capture: null,
   cameraOpen: false,
   capturing: false,
+  orderId: urlParams.get("order") || "WO-DEMO-014",
+  deviceId: urlParams.get("device") || "RB-014",
+  lastSyncedOrderId: null,
+  checklist: null,
+  annotations: [],
+  draftBbox: null,
+  drawMode: false,
+  drawing: null,
 };
-const ORDER = "WO-DEMO-014";
 const views = {
   agent: [
     "MULTIMODAL AGENT / 统一多模态诊断",
@@ -59,8 +67,14 @@ const views = {
   handoff: [
     "WORK ORDER HANDOFF / 工单交接",
     "完整交接，让经验接续",
-    "带上已确认的影像、现场观察和待复核事项。",
+    "带上已确认的影像、现场观察、备件消耗和待复核事项。",
     "工单交接",
+  ],
+  operations: [
+    "TPM & SPARE PARTS / 备件与保养",
+    "预防胜于抢修，库存心中有数",
+    "按周期执行点检保养，异常一键转报修工单；领用备件实时扣减库存。",
+    "备件与保养",
   ],
   knowledge: [
     "KNOWLEDGE SOURCES / 知识资料",
@@ -107,6 +121,58 @@ function jsonPost(path, body) {
     body: JSON.stringify(body),
   });
 }
+function jsonPatch(path, body) {
+  return api(path, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+function activeOrder() {
+  const orders = state.data?.orders || [];
+  return orders.find((x) => x.id === state.orderId) || orders[0] || null;
+}
+function activeDevice() {
+  const devices = state.data?.devices || [];
+  const order = activeOrder();
+  return (
+    devices.find((d) => d.id === state.deviceId) ||
+    (order && devices.find((d) => d.id === order.device)) ||
+    devices[0] ||
+    null
+  );
+}
+function priorityClass(priority) {
+  if (!priority) return "p1";
+  if (priority.startsWith("P0")) return "p0";
+  if (priority.startsWith("P2")) return "p2";
+  return "p1";
+}
+function statusTone(status) {
+  if (status === "已关闭" || status === "运行中") return "good";
+  if (status === "处理中") return "neutral";
+  return "pending";
+}
+function workTypeLabel(type) {
+  return (
+    {
+      observe_only: "围栏外观察",
+      mechanical_loto: "停机机械 LOTO",
+      electrical_live: "带电许可作业",
+      parameter_change: "参数核对变更",
+    }[type] || type
+  );
+}
+function conclusionLabel(c) {
+  return (
+    {
+      confirmed: "异常命中",
+      excluded: "已排除",
+      inconclusive: "待复核",
+      pending: "待检查",
+    }[c] || c
+  );
+}
 function selectView(name) {
   if (!views[name]) name = "agent";
   if (name !== "agent") agentWorkbench.closeCamera();
@@ -129,7 +195,11 @@ function selectView(name) {
   if (name === "knowledge") loadKnowledge();
   if (name === "plc") plcWorkbench.load();
   if (name === "agent") agentWorkbench.load();
-  history.replaceState(null, "", "#" + name);
+  if (name === "diagnosis" && state.data) loadChecklist();
+  if (name === "vision") loadDatasetSummary();
+  if (name === "operations") loadOperations();
+  if (name === "handoff" && state.data) loadOrderParts();
+  history.replaceState(null, "", location.search + "#" + name);
 }
 $$("[data-view]").forEach((x) =>
   x.addEventListener("click", () => selectView(x.dataset.view)),
@@ -159,8 +229,24 @@ function renderModel() {
   const m = state.data?.vision;
   if (!m) return;
   $("#model-name").textContent = m.model;
+  if ($("#model-scope-text")) {
+    $("#model-scope-text").textContent =
+      m.scope || "通用目标检测 · 非工业缺陷专用权重";
+  }
+  const banner = $("#model-capability-banner");
+  if (banner) {
+    if (m.industrial_ready) {
+      banner.className = "ai-meta-box";
+      banner.textContent = `✓ 已加载工业缺陷专用权重（${m.model}），支持可见外观缺陷辅助定位，仍须人工复核。`;
+    } else {
+      banner.className = "ai-warning";
+      banner.textContent = `⚠ 当前权重为通用 COCO 模型（${m.model}），不含工业机器人缺陷类别，无法直接识别器械故障；请使用下方手工标框沉淀样本或示教器/外观提取。`;
+    }
+  }
   $("#footer-model").textContent = m.ready
-    ? "YOLO · CPU 已就绪"
+    ? m.industrial_ready
+      ? "YOLO · 工业权重已就绪"
+      : "YOLO · 通用 CPU 已就绪"
     : "YOLO · 等待配置";
   $("#model-state").textContent = m.ready ? "已就绪" : "未就绪";
   $("#model-state").className = "status " + (m.ready ? "good" : "pending");
@@ -178,17 +264,313 @@ function renderModel() {
     $("#run-detection").title = "执行真实本地目标检测（未选图片时使用合成示意图）";
   }
 }
+async function loadChecklist() {
+  const order = activeOrder();
+  if (!order) return;
+  try {
+    state.checklist = await api(
+      "/api/orders/" + encodeURIComponent(order.id) + "/checklist",
+    );
+    renderChecklist();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+function renderChecklist() {
+  const data = state.checklist;
+  if (!data) return;
+  $("#checklist-match-hint").textContent = data.matched_fault_code
+    ? "命中故障码 " + data.matched_fault_code
+    : "通用安全排查规则";
+  $("#checklist-confirmed").textContent =
+    "已命中异常 " + data.confirmed_hypotheses.length;
+  $("#checklist-excluded").textContent =
+    "已排除假设 " + data.excluded_hypotheses.length;
+
+  const recList = $("#checklist-recommended");
+  recList.replaceChildren();
+  data.recommended_steps.forEach((step, idx) => {
+    const card = el("div", "checklist-card status-" + step.status);
+    const top = el("div", "checklist-card-top");
+    top.append(
+      el("strong", null, `${idx + 1}. ${step.step_title}`),
+      el(
+        "span",
+        "status " +
+          (step.status === "confirmed"
+            ? "error"
+            : step.status === "excluded"
+              ? "good"
+              : "neutral"),
+        conclusionLabel(step.status),
+      ),
+    );
+    card.append(
+      top,
+      el("p", "small-note", `关联假设：${step.hypothesis} · ${step.risk_level}`),
+    );
+    if (step.last_value) {
+      card.append(el("p", "small-note", "最近读数：" + step.last_value));
+    }
+    const fillBtn = el("button", "text-button", "回填此检查项 ↓");
+    fillBtn.type = "button";
+    fillBtn.addEventListener("click", () => {
+      $("#check-step-title").value = step.step_title;
+      $("#check-hypothesis").value = step.hypothesis;
+      $("#check-measured-value").focus();
+    });
+    card.append(fillBtn);
+    recList.append(card);
+  });
+
+  const hist = $("#checks-history-list");
+  hist.replaceChildren();
+  if (!data.completed_checks.length) {
+    hist.append(el("p", "small-note", "尚无已回填的检查结论。"));
+    return;
+  }
+  data.completed_checks
+    .slice()
+    .reverse()
+    .forEach((chk) => {
+      const row = el("div", "mini-timeline-item");
+      const valText = chk.measured_value
+        ? ` · 实测：${chk.measured_value}${chk.unit ? " " + chk.unit : ""}`
+        : "";
+      row.append(
+        el(
+          "strong",
+          null,
+          `[${conclusionLabel(chk.conclusion)}] ${chk.step_title}`,
+        ),
+        el(
+          "p",
+          "small-note",
+          `${formatTime(chk.created_at)}${chk.operator_name ? " · " + chk.operator_name : ""}${valText}${chk.note ? " · " + chk.note : ""}`,
+        ),
+      );
+      hist.append(row);
+    });
+}
 function renderData() {
   const d = state.data;
-  const obs = d.observations.filter((x) => x.order_id === ORDER);
+  if (!d) return;
+  if (!d.orders.some((x) => x.id === state.orderId) && d.orders.length) {
+    state.orderId = d.orders[0].id;
+  }
+  const order = activeOrder();
+  if (!d.devices.some((x) => x.id === state.deviceId)) {
+    state.deviceId = order ? order.device : d.devices[0]?.id || "RB-014";
+  }
+  const device = activeDevice();
+  const orderId = order?.id || "WO-DEMO-014";
+  const orderSwitched = order && state.lastSyncedOrderId !== order.id;
+
+  // Top asset bar & order switcher
+  if (device) {
+    $("#asset-icon").textContent = (device.id || "R").slice(0, 1).toUpperCase();
+    $("#asset-device-id").textContent = device.id;
+    $("#asset-device-name").textContent = device.name;
+    $("#asset-device-meta").textContent =
+      `${device.line} · ${device.controller} · ${device.firmware}`;
+    $("#asset-device-status").textContent = device.status;
+    $("#asset-device-status").className = "status " + statusTone(device.status);
+  }
+  const orderSelect = $("#active-order-select");
+  orderSelect.replaceChildren();
+  d.orders.forEach((o) => {
+    const opt = el(
+      "option",
+      null,
+      `${o.id} (${o.device} · ${o.status})`,
+    );
+    opt.value = o.id;
+    orderSelect.append(opt);
+  });
+  if (order) {
+    orderSelect.value = order.id;
+    $("#asset-order-priority").textContent = order.priority || "P1-一般";
+    $("#asset-order-priority").className =
+      "priority-pill " + priorityClass(order.priority);
+    $("#asset-order-status").textContent = order.status;
+    $("#asset-order-status").className = "status " + statusTone(order.status);
+  }
+
+  const obs = d.observations.filter((x) => x.order_id === orderId);
   const evidence = d.evidence.filter(
-    (x) => x.order_id === ORDER && x.confirmed,
+    (x) => x.order_id === orderId && x.confirmed,
   );
-  const order = d.orders.find((x) => x.id === ORDER);
+  const safetyLogs = (d.safety_checks || []).filter(
+    (x) => x.order_id === orderId,
+  );
+  const handoffLogs = (d.handoff_logs || []).filter(
+    (x) => x.order_id === orderId,
+  );
+  const openOrders = d.orders.filter((x) => x.status !== "已关闭");
+  const p0Orders = openOrders.filter((x) =>
+    (x.priority || "").startsWith("P0"),
+  );
+
+  // Overview metrics & create-order device select
   $("#metric-devices").textContent = d.devices.length;
+  $("#metric-open-orders").textContent = openOrders.length;
+  $("#metric-p0-note").textContent = p0Orders.length
+    ? `其中 ${p0Orders.length} 单为 P0 停线故障`
+    : "当前无 P0 停线工单";
   $("#metric-observations").textContent = obs.length;
   $("#metric-evidence").textContent = evidence.length;
-  $("#order-status").textContent = order.status;
+  const dash = d.dashboard;
+  if (dash && $("#kpi-mttr")) {
+    $("#kpi-mttr").textContent =
+      dash.avg_mttr_minutes !== null && dash.avg_mttr_minutes !== undefined
+        ? `${dash.avg_mttr_minutes} 分钟`
+        : "暂无闭环数据";
+    $("#kpi-closed-note").textContent =
+      `已关闭 ${dash.closed_orders} 单 · 复发 ${dash.reopen_count} 单`;
+    $("#kpi-overdue-pm").textContent = String(dash.overdue_pm_count);
+    $("#kpi-overdue-pm").className = dash.overdue_pm_count > 0 ? "kpi-alert" : "";
+    $("#kpi-low-stock").textContent = String(dash.low_stock_count);
+    $("#kpi-low-stock").className = dash.low_stock_count > 0 ? "kpi-alert" : "";
+    $("#kpi-down-devices").textContent = String(dash.down_devices);
+    $("#kpi-down-devices").className = dash.down_devices > 0 ? "kpi-alert" : "";
+  }
+  const pmDevSel = $("#pm-device");
+  if (pmDevSel) {
+    const prev = pmDevSel.value;
+    pmDevSel.replaceChildren();
+    d.devices.forEach((dev) => {
+      const opt = el("option", null, `${dev.id} · ${dev.name}`);
+      opt.value = dev.id;
+      pmDevSel.append(opt);
+    });
+    if (prev && d.devices.some((x) => x.id === prev)) pmDevSel.value = prev;
+  }
+
+  const newOrderDevice = $("#new-order-device");
+  const prevDevVal = newOrderDevice.value;
+  newOrderDevice.replaceChildren();
+  d.devices.forEach((dev) => {
+    const opt = el("option", null, `${dev.id} · ${dev.name} (${dev.line})`);
+    opt.value = dev.id;
+    newOrderDevice.append(opt);
+  });
+  if (prevDevVal && d.devices.some((x) => x.id === prevDevVal)) {
+    newOrderDevice.value = prevDevVal;
+  } else if (device) {
+    newOrderDevice.value = device.id;
+  }
+
+  // Overview orders queue with filter
+  const filterStatus = $("#order-filter-status").value;
+  const overview = $("#overview-orders");
+  overview.replaceChildren();
+  const filteredOrders = filterStatus
+    ? d.orders.filter((x) => x.status === filterStatus)
+    : d.orders;
+  if (!filteredOrders.length) {
+    overview.append(el("p", "empty-copy", "当前筛选条件下暂无维修工单。"));
+  }
+  filteredOrders.forEach((x) => {
+    const row = el(
+      "div",
+      "order-row" + (x.id === orderId ? " active-order-row" : ""),
+    );
+    const detail = el("div");
+    const titleLine = el("div", "order-title-line");
+    titleLine.append(
+      el("span", "priority-pill " + priorityClass(x.priority), x.priority || "P1-一般"),
+      el("strong", null, `${x.id} · ${x.device}`),
+    );
+    if (x.alarm_code) {
+      titleLine.append(el("code", "alarm-chip", x.alarm_code));
+    }
+    const metaText = [
+      `负责人：${x.assignee}`,
+      x.safety_passed ? "LOTO 已签认" : "待安全签认",
+      x.downtime_minutes !== null && x.downtime_minutes !== undefined
+        ? `停机 ${x.downtime_minutes} 分钟`
+        : "",
+      x.reopened_from ? `复发自 ${x.reopened_from}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    detail.append(titleLine, el("p", null, x.description), el("small", "order-meta-line", metaText));
+    const badge = el("span", "status " + statusTone(x.status), x.status);
+    const actions = el("div", "order-row-actions");
+    if (x.status === "待排查" || x.status === "待复核") {
+      const acceptBtn = el("button", "button button-light compact-btn", "接单");
+      acceptBtn.addEventListener("click", async () => {
+        try {
+          await jsonPost("/api/orders/" + encodeURIComponent(x.id) + "/accept", {
+            assignee: x.assignee === "待分派" ? "现场维修员" : x.assignee,
+            note: "从工作概览队列接单响应",
+          });
+          state.orderId = x.id;
+          state.deviceId = x.device;
+          await refresh();
+          toast(`已接单 ${x.id}，状态变更为处理中`);
+        } catch (e) {
+          toast(e.message, true);
+        }
+      });
+      actions.append(acceptBtn);
+    }
+    const button = el("button", "text-button", "进入排障 →");
+    button.addEventListener("click", () => {
+      switchOrder(x.id);
+      selectView("diagnosis");
+    });
+    actions.append(button);
+    row.append(detail, badge, actions);
+    overview.append(row);
+  });
+
+  // Diagnosis view sync
+  if (order) {
+    if (orderSwitched) {
+      $("#fault-description").value = order.description;
+      $("#close-actual-cause").value = order.actual_cause || "";
+      $("#close-repair-actions").value = order.repair_actions || "";
+      $("#close-verification-note").value = order.verification_note || "";
+      $("#close-verified-by").value = order.verified_by || "设备工程师";
+      $("#close-loto-removed").checked = order.status === "已关闭";
+      state.lastSyncedOrderId = order.id;
+    }
+    $("#diag-order-status").textContent = order.status;
+    $("#diag-order-status").className = "status " + statusTone(order.status);
+    $("#loto-status-badge").textContent = order.safety_passed
+      ? "安全前检已通过"
+      : "待安全签认";
+    $("#loto-status-badge").className =
+      "status " + (order.safety_passed ? "good" : "pending");
+  }
+  const safetyList = $("#safety-checks-list");
+  safetyList.replaceChildren();
+  if (!safetyLogs.length) {
+    safetyList.append(
+      el("p", "small-note", "本工单尚无 LOTO / 作业前安全签认记录。"),
+    );
+  }
+  safetyLogs.forEach((s) => {
+    const item = el("div", "mini-timeline-item");
+    const extra = [
+      s.lock_tag_no ? "锁具：" + s.lock_tag_no : "",
+      s.live_work_permit ? "许可：" + s.live_work_permit : "",
+      s.note || "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    item.append(
+      el(
+        "strong",
+        null,
+        `✓ ${workTypeLabel(s.work_type)} · 签认人：${s.operator_name}`,
+      ),
+      el("p", "small-note", `${formatTime(s.created_at)}${extra ? " · " + extra : ""}`),
+    );
+    safetyList.append(item);
+  });
+
   const list = $("#observations-list");
   list.replaceChildren();
   if (!obs.length)
@@ -203,19 +585,129 @@ function renderData() {
     );
     list.append(item);
   });
+
+  // Devices page
+  const devList = $("#devices-list");
+  devList.replaceChildren();
+  d.devices.forEach((dev) => {
+    const card = el(
+      "button",
+      "device-card" + (device && dev.id === device.id ? " active" : ""),
+    );
+    card.type = "button";
+    const head = el("div", "device-card-head");
+    head.append(
+      el("strong", null, dev.id),
+      el("span", "status " + statusTone(dev.status), dev.status),
+    );
+    card.append(
+      head,
+      el("p", null, dev.name),
+      el("small", null, `${dev.line} · ${dev.controller}`),
+    );
+    card.addEventListener("click", () => {
+      state.deviceId = dev.id;
+      renderData();
+    });
+    devList.append(card);
+  });
+  if (device) {
+    $("#device-detail-title").textContent = `${device.id} · ${device.name}`;
+    $("#device-detail-tag").textContent = device.synthetic
+      ? "演示资产"
+      : "工厂登记资产";
+    const dl = $("#device-detail-fields");
+    dl.replaceChildren();
+    [
+      ["资产编号", device.id],
+      ["设备名称", device.name],
+      ["品牌 / 机型", `${device.brand || "通用"} / ${device.model || "generic-six-axis"}`],
+      ["控制器 / 软件", `${device.controller} / ${device.firmware}`],
+      ["安装位置", device.line],
+      ["运行与隔离状态", device.status],
+      ["累计运行小时", `${Number(device.runtime_hours || 0).toFixed(1)} h`],
+      [
+        "资料适用性",
+        device.synthetic
+          ? "合成示例，未绑定真实厂家手册"
+          : "已登记资产，可按机型匹配资料",
+      ],
+    ].forEach(([k, v]) => {
+      dl.append(el("dt", null, k), el("dd", null, v));
+    });
+    $("#device-status-select").value = device.status;
+  }
+
+  // Handoff & closure page
+  if (order) {
+    const isClosed = order.status === "已关闭";
+    $("#handoff-order-title").textContent = `${order.id} · 工单闭环与交接`;
+    $("#order-status").textContent = order.status;
+    $("#order-status").className = "status " + statusTone(order.status);
+
+    // Lifecycle stepper
+    const bar = $("#order-lifecycle-bar");
+    bar.replaceChildren();
+    const stepMap = {
+      待排查: 0,
+      处理中: 1,
+      待复核: 2,
+      已关闭: 3,
+    };
+    const currentIdx = stepMap[order.status] ?? 0;
+    [
+      ["01", "报修待排查"],
+      ["02", "接单处理中"],
+      ["03", "交接 / 待验收"],
+      ["04", "试机验收关闭"],
+    ].forEach(([num, label], i) => {
+      const node = el(
+        "div",
+        "lifecycle-step" +
+          (i < currentIdx ? " done" : i === currentIdx ? " current" : ""),
+      );
+      node.append(el("b", null, num), el("span", null, label));
+      bar.append(node);
+    });
+
+    $("#accept-order-btn").hidden = isClosed || order.status === "处理中";
+    $("#save-handoff").disabled = isClosed;
+    $("#assignee").disabled = isClosed;
+    $("#handoff-note").readOnly = isClosed;
+    $("#close-order-btn").disabled = isClosed;
+    $("#reopen-order-panel").hidden = !isClosed;
+    $("#close-loto-hint").textContent = order.safety_passed
+      ? "✓ 本工单已完成作业前 LOTO 安全签认。请核对实际根因、措施及撤锁清场后提交闭环。"
+      : "⚠ 尚未完成作业前 LOTO 安全签认：提交闭环前请先前往“排障工作台”完成安全前检。";
+
+    $("#close-order-status").textContent = isClosed
+      ? `工单已于 ${formatTime(order.closed_at)} 由 ${order.closed_by || "验收人"} 验收关闭 · 停机 ${order.downtime_minutes ?? "-"} 分钟。`
+      : order.verification_result === "fail"
+        ? `上次试机未通过（${order.verification_note}），已退回处理中。`
+        : "";
+  }
+
   const summary = $("#handoff-summary");
   summary.replaceChildren();
   [
-    ["设备", "RB-014 · SIM-C6"],
-    ["现场状态", "运行与隔离状态待确认"],
-    ["已记录观察", obs.length + " 项"],
+    ["设备", device ? `${device.id} · ${device.controller}` : order?.device || "-"],
+    ["优先级 / 报警码", `${order?.priority || "P1-一般"} / ${order?.alarm_code || "无"}`],
+    ["LOTO 安全签认", order?.safety_passed ? "已通过" : "未签认"],
+    ["已记录观察 / 检查", `${obs.length} 项观察 · ${order?.checks_count || 0} 项检查`],
     ["已确认影像", evidence.length + " 份"],
-    ["当前负责人", order.assignee],
+    [
+      "累计停机耗时",
+      order?.downtime_minutes !== null && order?.downtime_minutes !== undefined
+        ? `${order.downtime_minutes} 分钟`
+        : "未计时",
+    ],
+    ["当前负责人", order?.assignee || "-"],
   ].forEach(([k, v]) => {
     const row = el("div", "summary-line");
     row.append(el("span", null, k), el("strong", null, v));
     summary.append(row);
   });
+
   const linked = $("#linked-evidence");
   linked.replaceChildren();
   if (!evidence.length)
@@ -256,35 +748,48 @@ function renderData() {
     c.append(img, detail);
     linked.append(c);
   });
-  const overview = $("#overview-orders");
-  overview.replaceChildren();
-  d.orders.forEach((x) => {
-    const row = el("div", "order-row");
-    const detail = el("div");
-    detail.append(
-      el("strong", null, x.id + " · " + x.device),
-      el("p", null, x.description),
-    );
-    const badge = el("span", "status pending", x.status);
-    const button = el("button", "text-button", "继续处理 →");
-    button.addEventListener("click", () => selectView("diagnosis"));
-    row.append(detail, badge, button);
-    overview.append(row);
-  });
-  const h = d.handoffs.find((x) => x.order_id === ORDER);
-  if (h) {
-    $("#assignee").value = h.assignee;
-    $("#handoff-note").value = h.note;
-    $("#assignee").disabled = true;
-    $("#handoff-note").readOnly = true;
+
+  const h = d.handoffs.find((x) => x.order_id === orderId);
+  $("#handoff-status").textContent = h
+    ? `最近交接给 ${h.assignee} · ${formatTime(h.created_at)}（共 ${Math.max(1, handoffLogs.length)} 次交接）。`
+    : "";
+  const hhList = $("#handoff-history-list");
+  hhList.replaceChildren();
+  if (handoffLogs.length) {
+    handoffLogs.forEach((item) => {
+      const box = el("div", "mini-timeline-item");
+      const meta = [
+        formatTime(item.created_at),
+        item.shift || "",
+        item.from_assignee ? `${item.from_assignee} → ${item.to_assignee}` : `交接给 ${item.to_assignee}`,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const details = [
+        item.completed_work ? `已完成：${item.completed_work}` : "",
+        item.pending_items ? `待跟进：${item.pending_items}` : "",
+        item.note ? `说明：${item.note}` : "",
+      ]
+        .filter(Boolean)
+        .join("；");
+      box.append(el("strong", null, meta), el("p", "small-note", details || "无补充说明"));
+      hhList.append(box);
+    });
   }
-  if (h)
-    $("#handoff-status").textContent =
-      "已保存交接给 " +
-      h.assignee +
-      " · " +
-      formatTime(h.created_at) +
-      "；未发送通知。";
+
+  if (state.view === "diagnosis") loadChecklist();
+  if (state.view === "handoff") loadOrderParts();
+  if (state.view === "operations") loadOperations();
+}
+function switchOrder(newOrderId) {
+  if (!newOrderId || newOrderId === state.orderId) return;
+  state.orderId = newOrderId;
+  const order = activeOrder();
+  if (order) state.deviceId = order.device;
+  state.lastSyncedOrderId = null;
+  renderData();
+  agentWorkbench.resetForOrder();
+  toast("已切换当前工单为 " + newOrderId);
 }
 $("#threshold").addEventListener(
   "input",
@@ -394,6 +899,70 @@ function setBusy(
   renderModel();
   updateCameraControls();
 }
+function renderAnnotations() {
+  const list = $("#annotations-list");
+  if (!list) return;
+  const anns = state.annotations || [];
+  $("#annotation-count").textContent = anns.length + " 个人工框";
+  $("#save-annotation").disabled = !state.result?.id || !state.draftBbox;
+  $("#draw-bbox-readout").textContent = state.draftBbox
+    ? `已框选 [${state.draftBbox.map((v) => v.toFixed(2)).join(", ")}]`
+    : state.drawMode
+      ? "请在上方原图按住拖拽画框"
+      : "尚未框选区域";
+  list.replaceChildren();
+  if (!anns.length) {
+    list.append(el("p", "small-note", "当前照片尚无人工工业缺陷标框。"));
+    return;
+  }
+  anns.forEach((ann) => {
+    const item = el("div", "mini-timeline-item annotation-row");
+    const info = el("div");
+    info.append(
+      el(
+        "strong",
+        null,
+        `[${ann.severity || "中"}] ${ann.label_zh || ann.label}`,
+      ),
+      el(
+        "p",
+        "small-note",
+        `${ann.note || "无补充描述"} · 坐标 [${ann.bbox.map((v) => Number(v).toFixed(2)).join(", ")}]`,
+      ),
+    );
+    const delBtn = el("button", "text-button", "删除");
+    delBtn.type = "button";
+    delBtn.addEventListener("click", async () => {
+      try {
+        const res = await api(
+          `/api/vision/evidence/${encodeURIComponent(state.result.id)}/annotations/${encodeURIComponent(ann.id)}`,
+          { method: "DELETE" },
+        );
+        state.annotations = res.annotations || [];
+        renderResult();
+        loadDatasetSummary();
+        await refresh();
+        toast("已删除该人工缺陷标框");
+      } catch (e) {
+        toast(e.message, true);
+      }
+    });
+    item.append(info, delBtn);
+    list.append(item);
+  });
+}
+async function loadDatasetSummary() {
+  const textEl = $("#dataset-summary-text");
+  if (!textEl) return;
+  try {
+    const s = await api("/api/vision/dataset/summary");
+    textEl.textContent =
+      `已沉淀真实工业标框图 ${s.real_annotated_images} 张 / ${s.total_real_boxes} 个缺陷框` +
+      `（已自动排除合成图 ${s.excluded_synthetic_images} 张；建议 ≥${s.recommended_min_images} 张进行正式微调）`;
+  } catch {
+    textEl.textContent = "等待登录后查看工业样本统计";
+  }
+}
 function renderResult() {
   const r = state.result;
   $("#detection-overlay").replaceChildren();
@@ -406,6 +975,17 @@ function renderResult() {
       ? "固定演示标注"
       : r.elapsed_ms + " ms · CPU · 阈值 " + r.threshold
     : "尚未检测";
+  (state.annotations || []).forEach((ann) => {
+    const [x1, y1, x2, y2] = ann.bbox;
+    const mark = el("div", "detection-box manual-box");
+    mark.style.left = x1 * 100 + "%";
+    mark.style.top = y1 * 100 + "%";
+    mark.style.width = (x2 - x1) * 100 + "%";
+    mark.style.height = (y2 - y1) * 100 + "%";
+    mark.append(el("span", null, `人工 · ${ann.label_zh || ann.label}`));
+    $("#detection-overlay").append(mark);
+  });
+  renderAnnotations();
   if (!r) {
     $("#result-notice").textContent =
       "通用模型尚未训练机器人缺陷类别；无检测结果不代表设备正常。";
@@ -417,7 +997,7 @@ function renderResult() {
       el(
         "p",
         "empty-copy",
-        "本次未检出通用模型支持的目标。请勿据此判断设备正常；工业缺陷识别需要专用标注和训练。",
+        "本次未检出当前模型支持的目标。请勿据此判断设备正常；可在下方开启手工标框记录缺陷并沉淀训练样本。",
       ),
     );
     return;
@@ -432,11 +1012,12 @@ function renderResult() {
     mark.style.top = y1 * 100 + "%";
     mark.style.width = (x2 - x1) * 100 + "%";
     mark.style.height = (y2 - y1) * 100 + "%";
+    const displayLabel = box.label_zh || box.label;
     mark.append(
       el(
         "span",
         null,
-        box.label +
+        displayLabel +
           (box.score === null ? "" : " " + Math.round(box.score * 100) + "%"),
       ),
     );
@@ -448,7 +1029,13 @@ function renderResult() {
     row.type = "button";
     row.append(
       el("span", null, String(i + 1).padStart(2, "0")),
-      el("strong", null, box.label),
+      el(
+        "strong",
+        null,
+        box.is_industrial && box.severity
+          ? `${displayLabel}（${box.severity}）`
+          : displayLabel,
+      ),
       el(
         "small",
         null,
@@ -464,6 +1051,9 @@ function renderResult() {
 }
 async function showResult(result) {
   state.result = result;
+  state.annotations = result.manual_annotations || [];
+  state.draftBbox = null;
+  if ($("#draw-preview-box")) $("#draw-preview-box").hidden = true;
   renderCaptureDetails(result.capture);
   state.selected = 0;
   $("#evidence-image").src = result.image_url;
@@ -492,6 +1082,7 @@ async function showResult(result) {
   $("#review-confirm").checked = false;
   $("#evidence-status").textContent = "";
   renderResult();
+  loadDatasetSummary();
   await refresh();
 }
 $("#load-demo").addEventListener("click", async () => {
@@ -561,13 +1152,19 @@ $("#attach-evidence").addEventListener("click", async () => {
   const button = $("#attach-evidence");
   button.disabled = true;
   try {
-    await jsonPost("/api/orders/" + ORDER + "/evidence/" + state.result.id, {
-      confirmed: true,
-      note: $("#review-note").value,
-    });
+    await jsonPost(
+      "/api/orders/" +
+        encodeURIComponent(state.orderId) +
+        "/evidence/" +
+        state.result.id,
+      {
+        confirmed: true,
+        note: $("#review-note").value,
+      },
+    );
     await refresh();
     $("#evidence-status").textContent =
-      "已关联 " + ORDER + "，刷新后仍可在交接页查看。";
+      "已关联 " + state.orderId + "，刷新后仍可在交接页查看。";
     toast("视觉证据已保存到当前工单");
   } catch (e) {
     toast(e.message, true);
@@ -583,10 +1180,13 @@ $("#save-observation").addEventListener("click", async () => {
   const button = $("#save-observation");
   button.disabled = true;
   try {
-    await jsonPost("/api/orders/" + ORDER + "/observations", {
-      id: crypto.randomUUID(),
-      text,
-    });
+    await jsonPost(
+      "/api/orders/" + encodeURIComponent(state.orderId) + "/observations",
+      {
+        id: crypto.randomUUID(),
+        text,
+      },
+    );
     await refresh();
     $("#observation-note").value = "";
     $$('input[name="observation"]').forEach((x) => (x.checked = false));
@@ -601,15 +1201,26 @@ $("#save-handoff").addEventListener("click", async () => {
   const button = $("#save-handoff");
   button.disabled = true;
   try {
-    const result = await jsonPost("/api/orders/" + ORDER + "/handoff", {
-      assignee: $("#assignee").value,
-      note: $("#handoff-note").value,
-    });
+    const result = await jsonPost(
+      "/api/orders/" + encodeURIComponent(state.orderId) + "/handoff",
+      {
+        assignee: $("#assignee").value,
+        note: $("#handoff-note").value,
+        allow_multiple: true,
+        request_id: crypto.randomUUID(),
+        shift: $("#handoff-shift").value,
+        completed_work: $("#handoff-completed").value,
+        pending_items: $("#handoff-pending").value,
+      },
+    );
+    $("#handoff-completed").value = "";
+    $("#handoff-pending").value = "";
+    $("#handoff-note").value = "";
     await refresh();
     toast(
       result.already_handed_off
-        ? "该工单已有交接记录，未重复创建"
-        : "交接记录已保存，未发送通知",
+        ? "该交接已存在，未重复创建"
+        : "跨班次交接记录已保存",
     );
   } catch (e) {
     toast(e.message, true);
@@ -619,10 +1230,17 @@ $("#save-handoff").addEventListener("click", async () => {
 });
 $("#export-order").addEventListener("click", () => {
   if (!state.data) return;
+  const oid = state.orderId;
   const data = {
     exported_at: new Date().toISOString(),
-    mode: "local-development",
-    ...state.data,
+    order_id: oid,
+    order: activeOrder(),
+    device: activeDevice(),
+    observations: state.data.observations.filter((x) => x.order_id === oid),
+    evidence: state.data.evidence.filter((x) => x.order_id === oid),
+    safety_checks: (state.data.safety_checks || []).filter((x) => x.order_id === oid),
+    diagnostic_checks: (state.data.diagnostic_checks || []).filter((x) => x.order_id === oid),
+    handoff_logs: (state.data.handoff_logs || []).filter((x) => x.order_id === oid),
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], {
     type: "application/json",
@@ -630,33 +1248,150 @@ $("#export-order").addEventListener("click", () => {
   const url = URL.createObjectURL(blob);
   const a = el("a");
   a.href = url;
-  a.download = ORDER + "-交接包.json";
+  a.download = oid + "-工单交接包.json";
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast("已导出本机交接包");
+  toast("已导出当前工单交接包");
 });
-let knowledgeLoaded = false;
 async function loadKnowledge() {
-  if (knowledgeLoaded) return;
   try {
-    const data = await api("/api/knowledge");
+    const status = $("#case-filter-status")?.value || "";
+    const qs = status ? "?case_status=" + encodeURIComponent(status) : "";
+    const data = await api("/api/knowledge" + qs);
+    const s = data.summary || {};
+    if ($("#kb-base-count")) {
+      $("#kb-base-count").textContent = String(s.base_docs ?? 0);
+      $("#kb-uploaded-count").textContent = String(s.uploaded_docs ?? 0);
+      $("#kb-draft-count").textContent = String(s.draft_cases ?? 0);
+      $("#kb-published-count").textContent = String(s.published_cases ?? 0);
+    }
+
+    const casesBox = $("#cases-list");
+    if (casesBox) {
+      casesBox.replaceChildren();
+      const cases = data.cases || [];
+      if (!cases.length) {
+        casesBox.append(
+          el(
+            "p",
+            "empty-copy",
+            "暂无经验案例。可在已关闭工单中点击“沉淀为经验案例草稿”或上方起草。",
+          ),
+        );
+      }
+      const statusLabels = {
+        draft: ["待审核草稿", "pending"],
+        published: ["已发布生效", "good"],
+        withdrawn: ["已撤回", "neutral"],
+      };
+      cases.forEach((c) => {
+        const [label, tone] = statusLabels[c.status] || [c.status, "neutral"];
+        const card = el("div", "checklist-card");
+        const top = el("div", "checklist-card-top");
+        top.append(
+          el("strong", null, `${c.id} · ${c.title} (v${c.version})`),
+          el("span", "status " + tone, label),
+        );
+        card.append(
+          top,
+          el(
+            "p",
+            "small-note",
+            `适用机型：${c.robot_model}${c.controller ? " / " + c.controller : ""}${c.alarm_code ? " · 报警码 " + c.alarm_code : ""}${c.order_id ? " · 来源 " + c.order_id : ""}`,
+          ),
+          el("p", "small-note", `现象：${c.symptom}`),
+          el("p", "small-note", `根因：${c.actual_cause}`),
+          el("p", "small-note", `措施：${c.resolution}`),
+        );
+        if (c.reviewer) {
+          card.append(
+            el(
+              "p",
+              "small-note",
+              `审核人：${c.reviewer}${c.review_note ? " · 意见：" + c.review_note : ""}`,
+            ),
+          );
+        }
+        const bar = el("div", "pm-exec-bar");
+        const noteIn = el("input");
+        noteIn.placeholder =
+          c.status === "published" ? "填写撤回理由（可选）" : "填写工程师审核意见（可选）";
+        if (c.status !== "published") {
+          const pubBtn = el(
+            "button",
+            "button button-primary compact-btn",
+            "✓ 审核通过并发布",
+          );
+          pubBtn.type = "button";
+          pubBtn.addEventListener("click", async () => {
+            pubBtn.disabled = true;
+            try {
+              await jsonPost(
+                `/api/knowledge/cases/${encodeURIComponent(c.id)}/publish`,
+                {
+                  reviewer: "审核工程师",
+                  review_note: noteIn.value.trim(),
+                },
+              );
+              await loadKnowledge();
+              toast(`经验案例 ${c.id} 已审核发布，实时生效参与检索`);
+            } catch (err) {
+              toast(err.message, true);
+            } finally {
+              pubBtn.disabled = false;
+            }
+          });
+          bar.append(noteIn, pubBtn);
+        } else {
+          const wdBtn = el("button", "button button-light compact-btn", "撤回下线");
+          wdBtn.type = "button";
+          wdBtn.addEventListener("click", async () => {
+            wdBtn.disabled = true;
+            try {
+              await jsonPost(
+                `/api/knowledge/cases/${encodeURIComponent(c.id)}/withdraw`,
+                {
+                  reviewer: "审核工程师",
+                  review_note: noteIn.value.trim() || "内容需修订，暂撤回",
+                },
+              );
+              await loadKnowledge();
+              toast(`经验案例 ${c.id} 已撤回，不再参与正式检索`);
+            } catch (err) {
+              toast(err.message, true);
+            } finally {
+              wdBtn.disabled = false;
+            }
+          });
+          bar.append(noteIn, wdBtn);
+        }
+        card.append(bar);
+        casesBox.append(card);
+      });
+    }
+
     const list = $("#knowledge-list");
     list.replaceChildren();
-    data.items.forEach((item) => {
+    (data.items || []).forEach((item) => {
       const detail = el("details", "knowledge-item");
       const summary = el("summary");
+      const countLabel =
+        item.count === null || item.count === undefined
+          ? item.synthetic
+            ? "示例文档"
+            : "企业文档"
+          : `${item.count} ${item.unit || "条"}`;
       summary.append(
         el("span", null, item.name),
         el(
           "span",
-          "status neutral",
-          item.count === null ? "示例文档" : item.count + " 条示例",
+          "status " + (item.synthetic ? "neutral" : "good"),
+          (item.synthetic ? "样例 · " : "企业 · ") + countLabel,
         ),
       );
       detail.append(summary, el("pre", null, item.excerpt));
       list.append(detail);
     });
-    knowledgeLoaded = true;
   } catch (e) {
     toast(e.message, true);
   }
@@ -668,20 +1403,77 @@ $("#run-ai").addEventListener("click", async () => {
   button.disabled = true;
   button.textContent = "正在调用诊断服务…";
   try {
-    const result = await jsonPost("/api/diagnosis", { description });
+    const dev = activeDevice();
+    const result = await jsonPost("/api/diagnosis", {
+      description,
+      order_id: state.orderId,
+      robot_model: dev?.model || undefined,
+    });
     const container = $("#ai-result");
     container.hidden = false;
     container.replaceChildren();
     container.className = "ai-answer";
     const d = result.diagnosis || {};
-    container.append(el("h3", null, "候选原因 · 需人工复核"));
-    const list = el("ol");
-    (d.possible_causes || []).forEach((x) => list.append(el("li", null, x)));
-    container.append(list, el("p", "small-note", result.notice));
+    const header = el("div", "ai-answer-head");
+    header.append(
+      el("h3", null, `AI 诊断建议 · ${d.fault_type || "待定类别"}`),
+      el(
+        "span",
+        "status " + (d.need_human ? "pending" : "good"),
+        `参考置信度 ${Math.round((d.confidence || 0) * 100)}%${d.need_human ? " · 建议转人工复核" : ""}`,
+      ),
+    );
+    container.append(header);
+    if (d.need_human) {
+      container.append(
+        el(
+          "p",
+          "ai-warning",
+          "⚠ 触发人工接管门禁：当前证据不足或风险较高，请由工程师结合现场检查复核后再动作。",
+        ),
+      );
+    }
+    container.append(el("strong", "ai-subhead", "候选原因排序"));
+    const causes = d.possible_causes || [];
+    if (causes.length) {
+      const list = el("ol");
+      causes.forEach((x) => list.append(el("li", null, x)));
+      container.append(list);
+    } else {
+      container.append(el("p", "small-note", "暂无充分依据锁定原因，请先补齐现场信息。"));
+    }
+    const steps = d.repair_steps || [];
+    if (steps.length) {
+      container.append(el("strong", "ai-subhead", "建议排查 / 维修步骤"));
+      const stepList = el("ol");
+      steps.forEach((x) => stepList.append(el("li", null, x)));
+      container.append(stepList);
+    }
+    if (d.spare_parts) {
+      container.append(
+        el("p", "ai-meta-box", "历史同类工单参考备件：" + d.spare_parts),
+      );
+    }
+    if (d.notes) {
+      container.append(el("p", "small-note", "补充说明：" + d.notes));
+    }
+    container.append(el("p", "small-note", result.notice));
     const ev = el("details");
-    ev.append(el("summary", null, "查看检索引用"));
+    ev.append(
+      el(
+        "summary",
+        null,
+        `查看检索引用（${(d.evidence || []).length} 条）`,
+      ),
+    );
     (d.evidence || []).forEach((x) =>
-      ev.append(el("p", null, x.source_doc + "：" + x.quote)),
+      ev.append(
+        el(
+          "p",
+          null,
+          `${x.source_doc}${x.page ? " / " + x.page : ""}：${x.quote}`,
+        ),
+      ),
     );
     container.append(ev);
     toast("诊断建议已返回，请核对引用与设备适用性");
@@ -690,6 +1482,883 @@ $("#run-ai").addEventListener("click", async () => {
   } finally {
     button.disabled = false;
     button.textContent = "调用现有 AI 诊断 ↗";
+  }
+});
+
+// Phase 1 factory operation handlers
+$("#active-order-select").addEventListener("change", (e) => {
+  switchOrder(e.target.value);
+});
+$("#order-filter-status").addEventListener("change", () => renderData());
+$("#toggle-new-order").addEventListener("click", () => {
+  $("#new-order-form").hidden = !$("#new-order-form").hidden;
+});
+$("#cancel-new-order").addEventListener("click", () => {
+  $("#new-order-form").hidden = true;
+});
+$("#new-order-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("#create-order-btn");
+  btn.disabled = true;
+  try {
+    const created = await jsonPost("/api/orders", {
+      device: $("#new-order-device").value,
+      priority: $("#new-order-priority").value,
+      alarm_code: $("#new-order-alarm").value.trim(),
+      fault_category: $("#new-order-category").value,
+      reporter: $("#new-order-reporter").value.trim() || "产线报修",
+      assignee: $("#new-order-assignee").value.trim() || "待分派",
+      description: $("#new-order-desc").value.trim(),
+    });
+    $("#new-order-form").reset();
+    $("#new-order-form").hidden = true;
+    state.orderId = created.id;
+    state.deviceId = created.device;
+    state.lastSyncedOrderId = null;
+    await refresh();
+    agentWorkbench.resetForOrder();
+    toast(`报修工单 ${created.id} 已创建并设为当前工单`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#toggle-new-device").addEventListener("click", () => {
+  $("#new-device-form").hidden = !$("#new-device-form").hidden;
+});
+$("#cancel-new-device").addEventListener("click", () => {
+  $("#new-device-form").hidden = true;
+});
+$("#new-device-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("#create-device-btn");
+  btn.disabled = true;
+  try {
+    const dev = await jsonPost("/api/devices", {
+      id: $("#dev-id").value.trim(),
+      name: $("#dev-name").value.trim(),
+      brand: $("#dev-brand").value.trim() || "通用示范",
+      model: $("#dev-model").value.trim() || "generic-six-axis",
+      line: $("#dev-line").value.trim(),
+      controller: $("#dev-controller").value.trim(),
+      firmware: $("#dev-firmware").value.trim(),
+      status: $("#dev-status").value,
+      runtime_hours: Number($("#dev-hours").value || 0),
+    });
+    $("#new-device-form").reset();
+    $("#new-device-form").hidden = true;
+    state.deviceId = dev.id;
+    await refresh();
+    toast(`设备 ${dev.id} 已加入资产台账`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("#update-device-status").addEventListener("click", async () => {
+  const dev = activeDevice();
+  if (!dev) return;
+  try {
+    await jsonPatch("/api/devices/" + encodeURIComponent(dev.id), {
+      status: $("#device-status-select").value,
+    });
+    await refresh();
+    toast(`设备 ${dev.id} 状态已更新`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+$("#copy-device-link").addEventListener("click", async () => {
+  const dev = activeDevice();
+  if (!dev) return;
+  const link = `${location.origin}/?device=${encodeURIComponent(dev.id)}#devices`;
+  try {
+    await navigator.clipboard.writeText(link);
+    toast("已复制设备扫码直达链接：" + link);
+  } catch {
+    toast("设备直达链接：" + link);
+  }
+});
+$("#report-for-device").addEventListener("click", () => {
+  const dev = activeDevice();
+  selectView("overview");
+  $("#new-order-form").hidden = false;
+  if (dev) $("#new-order-device").value = dev.id;
+  $("#new-order-desc").focus();
+});
+
+$("#save-safety-check").addEventListener("click", async () => {
+  const btn = $("#save-safety-check");
+  btn.disabled = true;
+  try {
+    await jsonPost(
+      "/api/orders/" + encodeURIComponent(state.orderId) + "/safety-checks",
+      {
+        work_type: $("#loto-work-type").value,
+        estop_verified: $("#loto-estop").checked,
+        power_locked: $("#loto-power").checked,
+        zero_energy_verified: $("#loto-zero").checked,
+        fence_cleared: $("#loto-fence").checked,
+        ppe_checked: $("#loto-ppe").checked,
+        lock_tag_no: $("#loto-lock-no").value.trim(),
+        live_work_permit: $("#loto-permit-no").value.trim(),
+        operator_name: $("#loto-operator").value.trim() || "现场维修员",
+        note: $("#loto-note").value.trim(),
+      },
+    );
+    $("#loto-note").value = "";
+    await refresh();
+    toast("作业前 LOTO / 安全确认已签认落盘");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#save-check-btn").addEventListener("click", async () => {
+  const title = $("#check-step-title").value.trim();
+  if (!title) return toast("请填写或选择待回填的检查项", true);
+  const btn = $("#save-check-btn");
+  btn.disabled = true;
+  try {
+    await jsonPost(
+      "/api/orders/" + encodeURIComponent(state.orderId) + "/checks",
+      {
+        step_title: title,
+        hypothesis: $("#check-hypothesis").value.trim(),
+        measured_value: $("#check-measured-value").value.trim(),
+        unit: $("#check-unit").value.trim(),
+        conclusion: $("#check-conclusion").value,
+        note: $("#check-note").value.trim(),
+        operator_name: $("#check-operator").value.trim(),
+      },
+    );
+    $("#check-measured-value").value = "";
+    $("#check-note").value = "";
+    await refresh();
+    await loadChecklist();
+    toast("检查结果已记录，候选假设状态已更新");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#accept-order-btn").addEventListener("click", async () => {
+  const order = activeOrder();
+  if (!order) return;
+  const btn = $("#accept-order-btn");
+  btn.disabled = true;
+  try {
+    await jsonPost(
+      "/api/orders/" + encodeURIComponent(order.id) + "/accept",
+      {
+        assignee:
+          order.assignee && order.assignee !== "待分派"
+            ? order.assignee
+            : "现场维修员",
+        note: "工单闭环页确认接单并开始排查",
+      },
+    );
+    await refresh();
+    toast(`已接单 ${order.id}，工单进入处理中`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#close-order-btn").addEventListener("click", async () => {
+  const btn = $("#close-order-btn");
+  btn.disabled = true;
+  try {
+    const res = await jsonPost(
+      "/api/orders/" + encodeURIComponent(state.orderId) + "/close",
+      {
+        actual_cause: $("#close-actual-cause").value.trim(),
+        repair_actions: $("#close-repair-actions").value.trim(),
+        verification_result: $("#close-verification-result").value,
+        verification_note: $("#close-verification-note").value.trim(),
+        loto_removed: $("#close-loto-removed").checked,
+        verified_by: $("#close-verified-by").value.trim() || "设备工程师",
+        require_safety_check: true,
+      },
+    );
+    await refresh();
+    toast(
+      res.status === "已关闭"
+        ? `工单 ${res.order_id} 已试机验收关闭（停机 ${res.downtime_minutes ?? 0} 分钟）`
+        : "试机未通过，工单已退回处理中继续排查",
+    );
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("#reopen-order-btn").addEventListener("click", async () => {
+  const reason = $("#reopen-reason").value.trim();
+  if (reason.length < 3) return toast("请填写复发原因说明", true);
+  const btn = $("#reopen-order-btn");
+  btn.disabled = true;
+  try {
+    const created = await jsonPost(
+      "/api/orders/" + encodeURIComponent(state.orderId) + "/reopen",
+      {
+        reason,
+        priority: $("#reopen-priority").value,
+      },
+    );
+    $("#reopen-reason").value = "";
+    state.orderId = created.id;
+    state.deviceId = created.device;
+    state.lastSyncedOrderId = null;
+    await refresh();
+    agentWorkbench.resetForOrder();
+    toast(`已生成复发重开工单 ${created.id}`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Industrial vision: manual bbox annotation, structured alarm/appearance extraction & dataset export
+const imageWrap = $("#image-wrap");
+const drawPreview = $("#draw-preview-box");
+function updateDraftBoxPreview(bbox) {
+  if (!drawPreview) return;
+  if (!bbox) {
+    drawPreview.hidden = true;
+    return;
+  }
+  const [x1, y1, x2, y2] = bbox;
+  drawPreview.hidden = false;
+  drawPreview.style.left = x1 * 100 + "%";
+  drawPreview.style.top = y1 * 100 + "%";
+  drawPreview.style.width = (x2 - x1) * 100 + "%";
+  drawPreview.style.height = (y2 - y1) * 100 + "%";
+}
+function normPointer(e) {
+  const rect = imageWrap.getBoundingClientRect();
+  return [
+    Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+    Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+  ];
+}
+$("#toggle-draw-mode").addEventListener("change", (e) => {
+  state.drawMode = e.target.checked;
+  imageWrap.classList.toggle("draw-active", state.drawMode);
+  if (state.drawMode && !state.result?.id) {
+    toast("请先点击“运行 YOLO 检测”或“体验演示标注”保存当前照片，再进行拖拽标框", true);
+  }
+  renderAnnotations();
+});
+imageWrap.addEventListener("pointerdown", (e) => {
+  if (!state.drawMode || !state.result?.id) return;
+  e.preventDefault();
+  imageWrap.setPointerCapture?.(e.pointerId);
+  const [x, y] = normPointer(e);
+  state.drawing = { x, y };
+  updateDraftBoxPreview([x, y, x, y]);
+});
+imageWrap.addEventListener("pointermove", (e) => {
+  if (!state.drawing) return;
+  const [cx, cy] = normPointer(e);
+  const bbox = [
+    Math.min(state.drawing.x, cx),
+    Math.min(state.drawing.y, cy),
+    Math.max(state.drawing.x, cx),
+    Math.max(state.drawing.y, cy),
+  ];
+  updateDraftBoxPreview(bbox);
+});
+imageWrap.addEventListener("pointerup", (e) => {
+  if (!state.drawing) return;
+  const [cx, cy] = normPointer(e);
+  const x1 = Math.min(state.drawing.x, cx);
+  const y1 = Math.min(state.drawing.y, cy);
+  const x2 = Math.max(state.drawing.x, cx);
+  const y2 = Math.max(state.drawing.y, cy);
+  state.drawing = null;
+  if (x2 - x1 < 0.015 || y2 - y1 < 0.015) {
+    state.draftBbox = null;
+    updateDraftBoxPreview(null);
+    toast("框选区域过小，请按住拖拽框选缺陷区域", true);
+  } else {
+    state.draftBbox = [x1, y1, x2, y2];
+    updateDraftBoxPreview(state.draftBbox);
+  }
+  renderAnnotations();
+});
+$("#clear-draw-bbox").addEventListener("click", () => {
+  state.draftBbox = null;
+  updateDraftBoxPreview(null);
+  renderAnnotations();
+});
+$("#save-annotation").addEventListener("click", async () => {
+  if (!state.result?.id) return toast("请先保存或检测一张照片", true);
+  if (!state.draftBbox) return toast("请先在原图上拖拽框选缺陷区域", true);
+  const btn = $("#save-annotation");
+  btn.disabled = true;
+  try {
+    const res = await jsonPost(
+      `/api/vision/evidence/${encodeURIComponent(state.result.id)}/annotations`,
+      {
+        order_id: state.orderId,
+        label: $("#ann-label").value,
+        severity: $("#ann-severity").value,
+        bbox: state.draftBbox,
+        note: $("#ann-note").value.trim(),
+      },
+    );
+    state.annotations = res.annotations || [];
+    state.draftBbox = null;
+    $("#ann-note").value = "";
+    updateDraftBoxPreview(null);
+    renderResult();
+    loadDatasetSummary();
+    await refresh();
+    toast("工业缺陷标框已保存并同步至当前证据");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = !state.result?.id || !state.draftBbox;
+  }
+});
+$("#export-yolo-dataset").addEventListener("click", async () => {
+  const btn = $("#export-yolo-dataset");
+  btn.disabled = true;
+  try {
+    const res = await jsonPost("/api/vision/dataset/export", {});
+    const out = $("#dataset-export-output");
+    out.hidden = false;
+    out.textContent =
+      `已导出真实工业训练集：${res.image_count} 张图 / ${res.total_boxes} 个标注框\n` +
+      `配置文件：${res.dataset_yaml}\n` +
+      `微调命令：${res.train_command}`;
+    toast(`已导出 ${res.image_count} 张工业缺陷训练样本`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("#run-vision-analyze").addEventListener("click", async () => {
+  if (!state.result?.id) {
+    return toast("请先运行检测或载入示例影像，使图片入库后再执行结构化提取", true);
+  }
+  const btn = $("#run-vision-analyze");
+  btn.disabled = true;
+  btn.textContent = "正在提取结构化信息…";
+  try {
+    const task = $("#vision-analyze-task").value;
+    const res = await jsonPost(
+      `/api/vision/evidence/${encodeURIComponent(state.result.id)}/analyze`,
+      {
+        task,
+        allow_model: $("#vision-allow-model").checked,
+      },
+    );
+    const box = $("#vision-analyze-result");
+    box.replaceChildren();
+    const card = el("div", "mini-timeline-item");
+    card.append(
+      el("strong", null, `模式：${res.mode} · ${formatTime(res.analyzed_at)}`),
+      el("p", "small-note", res.notice),
+    );
+    if (task === "alarm_screen") {
+      const d = res.data || {};
+      if (d.alarm_code) $("#apply-alarm-code").value = d.alarm_code;
+      if (d.axis) $("#apply-alarm-axis").value = d.axis;
+      if (d.alarm_text) $("#apply-alarm-text").value = d.alarm_text;
+      if ((d.ambiguous_chars || []).length) {
+        card.append(
+          el("p", "small-note", "易混淆提醒：" + d.ambiguous_chars.join("；")),
+        );
+      }
+    } else if (task === "appearance") {
+      const findings = res.data?.findings || [];
+      if (findings.length) {
+        findings.forEach((f) =>
+          card.append(
+            el(
+              "p",
+              "small-note",
+              `[${f.severity}] ${f.category}${f.location ? "（" + f.location + "）" : ""}：${f.description}${f.safety_concern ? " ⚠ 安全隐患" : ""}`,
+            ),
+          ),
+        );
+      } else if (res.data?.overall_note) {
+        card.append(el("p", "small-note", res.data.overall_note));
+      }
+    } else if (task === "nameplate") {
+      const d = res.data || {};
+      const pairs = [
+        ["资产号", d.device_id],
+        ["品牌", d.brand],
+        ["机型", d.model],
+        ["控制器", d.controller],
+        ["序列号", d.serial_no],
+      ].filter(([, v]) => v);
+      card.append(
+        el(
+          "p",
+          "small-note",
+          pairs.length
+            ? pairs.map(([k, v]) => `${k}：${v}`).join(" · ")
+            : "未自动识别到铭牌文字，请人工对照设备档案核对。",
+        ),
+      );
+    }
+    box.append(card);
+    toast("结构化提取已完成，请人工核对结果");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "提取当前照片结构化信息 ↗";
+  }
+});
+$("#apply-alarm-btn").addEventListener("click", async () => {
+  if (!state.result?.id) {
+    return toast("请先保存或检测一张示教器照片作为视觉证据", true);
+  }
+  const alarmText = $("#apply-alarm-text").value.trim();
+  if (alarmText.length < 2) {
+    return toast("请填写核对后的示教器报警原文", true);
+  }
+  const btn = $("#apply-alarm-btn");
+  btn.disabled = true;
+  try {
+    const res = await jsonPost(
+      `/api/vision/evidence/${encodeURIComponent(state.result.id)}/apply-alarm`,
+      {
+        order_id: state.orderId,
+        alarm_code: $("#apply-alarm-code").value.trim(),
+        axis: $("#apply-alarm-axis").value.trim(),
+        alarm_text: alarmText,
+      },
+    );
+    await refresh();
+    toast(
+      `已将示教器报警${res.alarm_code ? " " + res.alarm_code : ""}写入工单 ${res.order_id}`,
+    );
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Phase 3: Spare parts inventory, order part consumption & TPM preventive maintenance
+async function loadOrderParts() {
+  const select = $("#order-part-sku");
+  const list = $("#order-parts-list");
+  if (!select || !list) return;
+  try {
+    const [partsRes, usagesRes] = await Promise.all([
+      api("/api/parts"),
+      api(`/api/orders/${encodeURIComponent(state.orderId)}/parts`),
+    ]);
+    const prev = select.value;
+    select.replaceChildren();
+    (partsRes.parts || []).forEach((p) => {
+      const opt = el(
+        "option",
+        null,
+        `${p.sku} · ${p.name}（余 ${p.stock_qty} ${p.unit}）`,
+      );
+      opt.value = p.sku;
+      select.append(opt);
+    });
+    if (prev && (partsRes.parts || []).some((p) => p.sku === prev)) {
+      select.value = prev;
+    }
+    $("#order-parts-cost").textContent = `合计 ¥${usagesRes.total_cost || 0}`;
+    list.replaceChildren();
+    const usages = usagesRes.usages || [];
+    if (!usages.length) {
+      list.append(el("p", "small-note", "本工单尚无备件领用消耗记录。"));
+      return;
+    }
+    usages.forEach((u) => {
+      const row = el("div", "mini-timeline-item");
+      row.append(
+        el("strong", null, `${u.sku} · ${u.part_name} × ${u.qty} ${u.unit}`),
+        el(
+          "p",
+          "small-note",
+          `${formatTime(u.created_at)} · 领用人：${u.operator_name}${u.note ? " · " + u.note : ""}`,
+        ),
+      );
+      list.append(row);
+    });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function loadOperations() {
+  const plansBox = $("#pm-plans-list");
+  const execsBox = $("#pm-executions-list");
+  const partsBox = $("#parts-list");
+  if (!plansBox || !partsBox) return;
+  try {
+    const lowOnly = $("#parts-low-only")?.checked ? "true" : "false";
+    const [plansRes, execsRes, partsRes] = await Promise.all([
+      api("/api/pm/plans"),
+      api("/api/pm/executions?limit=15"),
+      api("/api/parts?low_stock_only=" + lowOnly),
+    ]);
+
+    plansBox.replaceChildren();
+    const plans = plansRes.plans || [];
+    if (!plans.length) {
+      plansBox.append(el("p", "empty-copy", "暂无点检保养计划。"));
+    }
+    plans.forEach((plan) => {
+      const card = el(
+        "div",
+        "checklist-card " + (plan.is_overdue ? "status-confirmed" : ""),
+      );
+      const top = el("div", "checklist-card-top");
+      top.append(
+        el("strong", null, `${plan.device_id} · ${plan.title}`),
+        el(
+          "span",
+          "status " + (plan.is_overdue ? "error" : "good"),
+          plan.is_overdue
+            ? "⚠ 已逾期"
+            : `距下次 ${plan.days_remaining ?? "-"} 天`,
+        ),
+      );
+      card.append(
+        top,
+        el(
+          "p",
+          "small-note",
+          `周期：每 ${plan.cycle_days} 天 · 下次到期：${formatTime(plan.next_due_at)}` +
+            (plan.last_done_at ? ` · 上次完成：${formatTime(plan.last_done_at)}` : ""),
+        ),
+      );
+      if ((plan.checklist_items || []).length) {
+        card.append(
+          el("p", "small-note", "要点：" + plan.checklist_items.join("；")),
+        );
+      }
+      const execBox = el("div", "pm-exec-bar");
+      const resultSel = el("select");
+      resultSel.append(
+        new Option("点检正常", "normal"),
+        new Option("发现异常（转工单）", "abnormal"),
+      );
+      const findingsIn = el("input");
+      findingsIn.placeholder = "点检记录/异常描述（异常必填）";
+      const runBtn = el("button", "button button-light compact-btn", "提交点检");
+      runBtn.type = "button";
+      runBtn.addEventListener("click", async () => {
+        runBtn.disabled = true;
+        try {
+          const out = await jsonPost(
+            `/api/pm/plans/${encodeURIComponent(plan.id)}/execute`,
+            {
+              inspector: "现场巡检员",
+              result: resultSel.value,
+              findings: findingsIn.value.trim(),
+              create_order: resultSel.value === "abnormal",
+              priority: "P1-一般",
+            },
+          );
+          await refresh();
+          await loadOperations();
+          if (out.generated_order_id) {
+            toast(`点检异常已自动生成工单 ${out.generated_order_id}`);
+          } else {
+            toast(`已完成「${plan.title}」点检，下次周期已自动推进`);
+          }
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          runBtn.disabled = false;
+        }
+      });
+      execBox.append(resultSel, findingsIn, runBtn);
+      card.append(execBox);
+      plansBox.append(card);
+    });
+
+    execsBox.replaceChildren();
+    const execs = execsRes.executions || [];
+    if (!execs.length) {
+      execsBox.append(el("p", "small-note", "尚无点检保养执行记录。"));
+    }
+    execs.forEach((ex) => {
+      const row = el("div", "mini-timeline-item");
+      row.append(
+        el(
+          "strong",
+          null,
+          `[${ex.result === "normal" ? "正常" : "异常"}] ${ex.device_id} · ${ex.plan_title}`,
+        ),
+        el(
+          "p",
+          "small-note",
+          `${formatTime(ex.created_at)} · 点检人：${ex.inspector}` +
+            (ex.findings ? ` · ${ex.findings}` : ""),
+        ),
+      );
+      if (ex.generated_order_id) {
+        const goOrder = el(
+          "button",
+          "text-button",
+          `查看转出工单 ${ex.generated_order_id} →`,
+        );
+        goOrder.type = "button";
+        goOrder.addEventListener("click", () => {
+          switchOrder(ex.generated_order_id);
+          selectView("diagnosis");
+        });
+        row.append(goOrder);
+      }
+      execsBox.append(row);
+    });
+
+    partsBox.replaceChildren();
+    const parts = partsRes.parts || [];
+    if (!parts.length) {
+      partsBox.append(el("p", "empty-copy", "当前条件下暂无备件记录。"));
+    }
+    parts.forEach((p) => {
+      const card = el(
+        "div",
+        "checklist-card " + (p.is_low_stock ? "status-confirmed" : ""),
+      );
+      const top = el("div", "checklist-card-top");
+      top.append(
+        el("strong", null, `${p.sku} · ${p.name}`),
+        el(
+          "span",
+          "status " + (p.is_low_stock ? "error" : "good"),
+          p.is_low_stock
+            ? `⚠ 低库存 ${p.stock_qty}/${p.min_stock} ${p.unit}`
+            : `库存 ${p.stock_qty} ${p.unit}`,
+        ),
+      );
+      card.append(
+        top,
+        el(
+          "p",
+          "small-note",
+          `分类：${p.category} · 适配：${p.compatible_models} · 货位：${p.location || "-"} · 单价 ¥${p.unit_cost}`,
+        ),
+      );
+      const acts = el("div", "action-row");
+      const restockBtn = el("button", "button button-light compact-btn", "＋ 补货 5");
+      restockBtn.type = "button";
+      restockBtn.addEventListener("click", async () => {
+        try {
+          await jsonPost(`/api/parts/${encodeURIComponent(p.sku)}/restock`, {
+            delta: 5,
+            note: "工作台快速入库补货",
+          });
+          await refresh();
+          await loadOperations();
+          toast(`${p.name} 已入库补货 5 ${p.unit}`);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+      const useBtn = el(
+        "button",
+        "text-button",
+        `领用 1 ${p.unit}至当前工单`,
+      );
+      useBtn.type = "button";
+      useBtn.addEventListener("click", async () => {
+        try {
+          await jsonPost(
+            `/api/orders/${encodeURIComponent(state.orderId)}/parts`,
+            {
+              sku: p.sku,
+              qty: 1,
+              note: "从备件台账快速领用",
+            },
+          );
+          await refresh();
+          await loadOperations();
+          toast(`已领用 1 ${p.unit} ${p.name} 至工单 ${state.orderId}`);
+        } catch (err) {
+          toast(err.message, true);
+        }
+      });
+      acts.append(restockBtn, useBtn);
+      card.append(acts);
+      partsBox.append(card);
+    });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+$("#parts-low-only")?.addEventListener("change", loadOperations);
+$("#toggle-new-pm")?.addEventListener("click", () => {
+  $("#new-pm-form").hidden = !$("#new-pm-form").hidden;
+});
+$("#cancel-new-pm")?.addEventListener("click", () => {
+  $("#new-pm-form").hidden = true;
+});
+$("#new-pm-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await jsonPost("/api/pm/plans", {
+      device_id: $("#pm-device").value,
+      title: $("#pm-title").value.trim(),
+      cycle_days: Number($("#pm-cycle").value || 30),
+      checklist_items: $("#pm-items")
+        .value.split("\n")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    });
+    $("#new-pm-form").reset();
+    $("#new-pm-form").hidden = true;
+    await refresh();
+    await loadOperations();
+    toast("TPM 保养计划已创建");
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("#toggle-new-part")?.addEventListener("click", () => {
+  $("#new-part-form").hidden = !$("#new-part-form").hidden;
+});
+$("#cancel-new-part")?.addEventListener("click", () => {
+  $("#new-part-form").hidden = true;
+});
+$("#new-part-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    await jsonPost("/api/parts", {
+      sku: $("#part-sku").value.trim(),
+      name: $("#part-name").value.trim(),
+      spec: $("#part-spec").value.trim(),
+      category: $("#part-category").value,
+      compatible_models: $("#part-models").value.trim() || "generic-six-axis",
+      stock_qty: Number($("#part-stock").value || 0),
+      min_stock: Number($("#part-min").value || 1),
+      unit: $("#part-unit").value.trim() || "件",
+      location: $("#part-location").value.trim(),
+      unit_cost: Number($("#part-cost").value || 0),
+    });
+    $("#new-part-form").reset();
+    $("#new-part-form").hidden = true;
+    await refresh();
+    await loadOperations();
+    toast("备件物料已入库建档");
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$("#consume-order-part")?.addEventListener("click", async () => {
+  const sku = $("#order-part-sku").value;
+  if (!sku) return toast("请选择备件", true);
+  const btn = $("#consume-order-part");
+  btn.disabled = true;
+  try {
+    const res = await jsonPost(
+      `/api/orders/${encodeURIComponent(state.orderId)}/parts`,
+      {
+        sku,
+        qty: Number($("#order-part-qty").value || 1),
+        note: $("#order-part-note").value.trim(),
+      },
+    );
+    $("#order-part-note").value = "";
+    await refresh();
+    await loadOrderParts();
+    toast(
+      `已领用 ${res.part_name} × ${res.qty}（剩余库存 ${res.remaining_stock}${res.is_low_stock ? " · 已触发低库存预警" : ""}）`,
+    );
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Phase 4: Knowledge lifecycle (order -> draft -> publish/withdraw) & controlled doc upload
+$("#draft-case-from-order")?.addEventListener("click", async () => {
+  const btn = $("#draft-case-from-order");
+  btn.disabled = true;
+  try {
+    const created = await jsonPost("/api/knowledge/cases", {
+      order_id: state.orderId,
+      author: "现场维修员",
+    });
+    toast(`已生成经验案例草稿 ${created.id}，前往“知识资料”审核发布`);
+    selectView("knowledge");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+$("#case-filter-status")?.addEventListener("change", loadKnowledge);
+$("#toggle-new-case")?.addEventListener("click", () => {
+  $("#new-case-form").hidden = !$("#new-case-form").hidden;
+});
+$("#cancel-new-case")?.addEventListener("click", () => {
+  $("#new-case-form").hidden = true;
+});
+$("#new-case-form")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const created = await jsonPost("/api/knowledge/cases", {
+      title: $("#case-title").value.trim(),
+      robot_model: $("#case-model").value.trim() || "generic-six-axis",
+      controller: $("#case-controller").value.trim(),
+      alarm_code: $("#case-alarm").value.trim(),
+      symptom: $("#case-symptom").value.trim(),
+      actual_cause: $("#case-cause").value.trim(),
+      resolution: $("#case-resolution").value.trim(),
+      spare_parts: $("#case-parts").value.trim(),
+    });
+    $("#new-case-form").reset();
+    $("#new-case-form").hidden = true;
+    await loadKnowledge();
+    toast(`经验案例草稿 ${created.id} 已保存，待工程师审核发布`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+$("#kb-upload-btn")?.addEventListener("click", async () => {
+  const input = $("#kb-upload-file");
+  const file = input?.files?.[0];
+  if (!file) return toast("请先选择要上传的 PDF / Markdown / TXT 手册文件", true);
+  const btn = $("#kb-upload-btn");
+  btn.disabled = true;
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await api("/api/knowledge/upload", { method: "POST", body: form });
+    input.value = "";
+    $("#kb-upload-status").textContent =
+      `已入库：${res.name}${res.pages ? `（共 ${res.pages} 页）` : ""}`;
+    await loadKnowledge();
+    toast(`企业资料 ${res.name} 已解析并纳入工作台检索`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
   }
 });
 const camera = new CameraController($("#camera-video"), {
@@ -830,7 +2499,15 @@ function adjustImage() {
 }
 img.addEventListener("load", adjustImage);
 new ResizeObserver(adjustImage).observe($("#drop-zone"));
-const plcWorkbench = initPLC({ api, jsonPost, el, toast, formatTime, refresh });
+const plcWorkbench = initPLC({
+  api,
+  jsonPost,
+  el,
+  toast,
+  formatTime,
+  refresh,
+  getOrderId: () => state.orderId,
+});
 const agentWorkbench = initAgent({
   api,
   jsonPost,
@@ -838,6 +2515,7 @@ const agentWorkbench = initAgent({
   toast,
   formatTime,
   refresh,
+  getOrderId: () => state.orderId,
 });
 selectView(location.hash.slice(1));
 refresh().catch((e) => {

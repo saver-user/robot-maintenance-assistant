@@ -17,6 +17,12 @@ from src.rag.retriever import HybridRetriever
 _retriever: HybridRetriever | None = None
 
 
+def reset_retriever_cache() -> None:
+    """案例发布/撤回或文档上传后刷新内存检索缓存。"""
+    global _retriever
+    _retriever = None
+
+
 def _get_retriever_with_corpus() -> HybridRetriever:
     """构建带 BM25 语料的检索器。
 

@@ -6,8 +6,8 @@
     <meta name="color-scheme" content="light" />
     <title>机维 · 工业机器人维修工作台</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/static/styles.css?v=0.6.0" />
-    <script type="module" src="/static/app.js?v=0.6.0"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=0.9.1" />
+    <script type="module" src="/static/app.js?v=0.9.1"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -54,6 +54,9 @@
           <button data-view="handoff">
             <span aria-hidden="true">☷</span>工单交接
           </button>
+          <button data-view="operations">
+            <span aria-hidden="true">⚙</span>备件与保养
+          </button>
           <button data-view="knowledge">
             <span aria-hidden="true">▤</span>知识资料
           </button>
@@ -95,19 +98,33 @@
             </div>
             <span class="mode-badge">企业场景 · 合成资产</span>
           </div>
-          <section class="asset-bar" aria-label="当前设备">
+          <section class="asset-bar" aria-label="当前设备与工单">
             <div class="asset-identity">
-              <span class="asset-icon">R</span>
+              <span class="asset-icon" id="asset-icon">R</span>
               <div>
-                <strong>RB-014 <span>六轴搬运机器人</span></strong
-                ><small>装配一线 / 03 工位 · SIM-C6 · Demo 1.0</small>
+                <strong>
+                  <span id="asset-device-id">RB-014</span>
+                  <span id="asset-device-name">六轴搬运机器人</span>
+                </strong>
+                <small id="asset-device-meta"
+                  >装配一线 · 03 工位 · SIM-C6 · Demo 1.0</small
+                >
               </div>
             </div>
             <div class="asset-meta">
-              <span class="status pending">现场状态待确认</span
-              ><span class="asset-order"
-                >工单 <strong>WO-DEMO-014</strong></span
+              <span class="status pending" id="asset-device-status"
+                >现场状态待确认</span
               >
+              <span class="priority-pill p1" id="asset-order-priority"
+                >P1-一般</span
+              >
+              <label class="asset-order-switch" for="active-order-select">
+                <span>工单</span>
+                <select id="active-order-select" aria-label="切换当前工单">
+                  <option value="WO-DEMO-014">WO-DEMO-014</option>
+                </select>
+              </label>
+              <span class="status pending" id="asset-order-status">待排查</span>
             </div>
           </section>
 
@@ -303,6 +320,7 @@
                     <p id="agent-summary" class="agent-summary"></p>
                     <div id="agent-conflicts"></div>
                     <div id="agent-candidates"></div>
+                    <div id="agent-recommended-parts"></div>
                     <div id="agent-enhancement"></div>
                     <details class="agent-details">
                       <summary>还需要哪些信息 / 结论适用范围</summary>
@@ -454,6 +472,11 @@
                         id="detection-overlay"
                         class="detection-overlay"
                       ></div>
+                      <div
+                        id="draw-preview-box"
+                        class="draw-preview-box"
+                        hidden
+                      ></div>
                     </div>
                     <div class="stage-caption">
                       <span id="image-name">robot-demo.png</span
@@ -513,6 +536,90 @@
                     通用模型尚未训练机器人缺陷类别；无检测结果不代表设备正常。
                   </p>
                 </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>人机协同缺陷标框 · 工业样本沉淀</h2>
+                    <span class="caption" id="annotation-count">0 个人工框</span>
+                  </div>
+                  <p class="small-note">
+                    通用 YOLO 无法识别漏油/断线/烧蚀时，请先检测或载入照片，开启框选模式在上方原图拖拽标注；真实非合成标框可导出为工业 YOLO 微调数据集。
+                  </p>
+                  <div class="action-row">
+                    <label class="check-label">
+                      <input type="checkbox" id="toggle-draw-mode" />
+                      <span>开启在原图上拖拽框选缺陷</span>
+                    </label>
+                    <span class="small-note" id="draw-bbox-readout"
+                      >尚未框选区域</span
+                    >
+                  </div>
+                  <div class="form-grid">
+                    <label>
+                      <span>工业缺陷 / 信息类别 *</span>
+                      <select id="ann-label">
+                        <option value="cable_damage">线缆破损/压扁</option>
+                        <option value="oil_leak">关节/减速器漏油渗脂</option>
+                        <option value="connector_loose">接插件/端子松动脱扣</option>
+                        <option value="connector_burn">接插件/线缆烧蚀焦痕（紧急）</option>
+                        <option value="filter_clogged">散热滤网积灰堵塞</option>
+                        <option value="bolt_loose">法兰/底座螺栓松动缺失</option>
+                        <option value="mechanical_interference">机械干涉/碰撞擦痕</option>
+                        <option value="teach_pendant">示教器报警画面</option>
+                        <option value="nameplate">设备铭牌区域</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>严重度</span>
+                      <select id="ann-severity">
+                        <option value="紧急">紧急（立即停机）</option>
+                        <option value="高" selected>高</option>
+                        <option value="中">中</option>
+                        <option value="低">低</option>
+                        <option value="提示">提示（信息区）</option>
+                      </select>
+                    </label>
+                  </div>
+                  <input
+                    id="ann-note"
+                    class="full-input"
+                    placeholder="填写部位与异常描述，如：3轴拖链弯折处护套磨破露铜"
+                    maxlength="400"
+                  />
+                  <div class="action-row">
+                    <button
+                      type="button"
+                      class="button button-primary"
+                      id="save-annotation"
+                      disabled
+                    >
+                      保存人工缺陷标框 →
+                    </button>
+                    <button
+                      type="button"
+                      class="button button-light"
+                      id="clear-draw-bbox"
+                    >
+                      清除选框
+                    </button>
+                  </div>
+                  <div id="annotations-list" class="mini-timeline"></div>
+                  <div class="dataset-bar">
+                    <div>
+                      <strong>工业 YOLO 微调样本库</strong>
+                      <p class="small-note" id="dataset-summary-text">
+                        正在统计真实人工标注样本…
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      class="button button-light"
+                      id="export-yolo-dataset"
+                    >
+                      导出 YOLO 训练集 ↓
+                    </button>
+                  </div>
+                  <pre id="dataset-export-output" class="export-cmd" hidden></pre>
+                </section>
               </div>
               <aside class="vision-right">
                 <section class="panel">
@@ -529,7 +636,12 @@
                   >
                   <div class="model-details">
                     <span id="model-name">正在读取模型状态</span
-                    ><small>通用目标检测 · 非工业缺陷专用权重</small>
+                    ><small id="model-scope-text"
+                      >通用目标检测 · 非工业缺陷专用权重</small
+                    >
+                  </div>
+                  <div id="model-capability-banner" class="ai-warning">
+                    当前为通用 COCO 权重，仅能识别人/常见物品，无法检测工业器械故障。
                   </div>
                   <label class="form-label threshold-label" for="threshold"
                     >检测分数阈值
@@ -582,6 +694,72 @@
                     aria-live="polite"
                   ></p>
                 </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>示教器报警 / 外观结构化提取</h2>
+                    <span class="step-label">OCR / VLM</span>
+                  </div>
+                  <label class="form-label" for="vision-analyze-task"
+                    >识别场景</label
+                  >
+                  <select id="vision-analyze-task" class="full-input">
+                    <option value="alarm_screen">
+                      示教器报警屏（提取报警码 / 轴号 / 原文）
+                    </option>
+                    <option value="appearance">
+                      工业可见外观初筛（漏油 / 烧蚀 / 破损 / 松脱）
+                    </option>
+                    <option value="nameplate">
+                      设备铭牌核对（编号 / 机型 / 控制器）
+                    </option>
+                  </select>
+                  <label class="check-label">
+                    <input type="checkbox" id="vision-allow-model" />
+                    <span>允许发送当前原图至已配置的视觉模型（VLM）</span>
+                  </label>
+                  <button
+                    type="button"
+                    class="button button-light full-width"
+                    id="run-vision-analyze"
+                  >
+                    提取当前照片结构化信息 ↗
+                  </button>
+                  <div id="vision-analyze-result" class="mini-timeline"></div>
+                  <div class="alarm-apply-box">
+                    <strong>核对报警并回填当前工单</strong>
+                    <div class="form-grid">
+                      <label>
+                        <span>报警码</span>
+                        <input
+                          id="apply-alarm-code"
+                          placeholder="如 E2001"
+                          maxlength="40"
+                        />
+                      </label>
+                      <label>
+                        <span>涉及轴号</span>
+                        <input
+                          id="apply-alarm-axis"
+                          placeholder="如 3号轴"
+                          maxlength="40"
+                        />
+                      </label>
+                    </div>
+                    <input
+                      id="apply-alarm-text"
+                      class="full-input"
+                      placeholder="核对后的示教器报警原文"
+                      maxlength="400"
+                    />
+                    <button
+                      type="button"
+                      class="button button-primary full-width"
+                      id="apply-alarm-btn"
+                    >
+                      确认并写入当前工单 →
+                    </button>
+                  </div>
+                </section>
                 <div class="scope-note">
                   <span>ⓘ</span>
                   <p>
@@ -593,15 +771,20 @@
             </div>
           </section>
           <section data-page="overview" class="view" hidden>
-            <div class="summary-grid">
+            <div class="summary-grid factory-summary-grid">
               <section class="panel summary">
-                <span>当前设备</span><strong id="metric-devices">1</strong
-                ><small>合成资产 · 用于体验流程</small>
+                <span>台账设备</span><strong id="metric-devices">1</strong
+                ><small>支持多设备建档与扫码定位</small>
+              </section>
+              <section class="panel summary">
+                <span>活跃维修工单</span
+                ><strong id="metric-open-orders">1</strong
+                ><small id="metric-p0-note">含停线 / 处理中任务</small>
               </section>
               <section class="panel summary">
                 <span>记录的现场观察</span
                 ><strong id="metric-observations">0</strong
-                ><small>本机数据库持久化</small>
+                ><small>当前工单持久化事实</small>
               </section>
               <section class="panel summary">
                 <span>已确认视觉证据</span
@@ -609,12 +792,130 @@
                 ><small>经人工核对后关联</small>
               </section>
             </div>
+            <section class="panel ops-kpi-strip" aria-label="工厂运维预警看板">
+              <div class="ops-kpi-item">
+                <span>平均停机 MTTR</span>
+                <strong id="kpi-mttr">暂无闭环数据</strong>
+                <small id="kpi-closed-note">已关闭 0 单 · 复发 0 单</small>
+              </div>
+              <div class="ops-kpi-item">
+                <span>逾期 TPM 保养</span>
+                <strong id="kpi-overdue-pm">0</strong>
+                <button class="text-button" data-go="operations">
+                  前往执行点检 →
+                </button>
+              </div>
+              <div class="ops-kpi-item">
+                <span>低库存备件预警</span>
+                <strong id="kpi-low-stock">0</strong>
+                <button class="text-button" data-go="operations">
+                  查看库存与补货 →
+                </button>
+              </div>
+              <div class="ops-kpi-item">
+                <span>停机报修中设备</span>
+                <strong id="kpi-down-devices">0</strong>
+                <button class="text-button" data-go="devices">
+                  核查设备台账 →
+                </button>
+              </div>
+            </section>
             <section class="panel">
               <div class="panel-head">
-                <h2>当前维修任务</h2>
-                <button class="text-button" data-go="diagnosis">
-                  进入排障 →
-                </button>
+                <h2>维修工单队列</h2>
+                <div class="action-row">
+                  <button class="button button-primary" id="toggle-new-order">
+                    ＋ 新建报修工单
+                  </button>
+                  <button class="text-button" data-go="diagnosis">
+                    进入排障 →
+                  </button>
+                </div>
+              </div>
+              <form id="new-order-form" class="inline-form" hidden>
+                <div class="form-grid">
+                  <label>
+                    <span>故障设备 *</span>
+                    <select id="new-order-device" required></select>
+                  </label>
+                  <label>
+                    <span>故障优先级 *</span>
+                    <select id="new-order-priority">
+                      <option value="P0-停线">P0-停线（立即响应）</option>
+                      <option value="P1-一般" selected>P1-一般（降速/单机）</option>
+                      <option value="P2-隐患">P2-隐患（计划消缺）</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>报警码（可选）</span>
+                    <input
+                      id="new-order-alarm"
+                      placeholder="如 E2001 / E1001"
+                      maxlength="40"
+                    />
+                  </label>
+                  <label>
+                    <span>故障类别</span>
+                    <select id="new-order-category">
+                      <option value="待确认">待确认</option>
+                      <option value="机械">机械</option>
+                      <option value="电气">电气</option>
+                      <option value="控制">控制</option>
+                      <option value="传感器">传感器</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>报修人</span>
+                    <input
+                      id="new-order-reporter"
+                      value="产线班长"
+                      maxlength="80"
+                    />
+                  </label>
+                  <label>
+                    <span>初派负责人</span>
+                    <input
+                      id="new-order-assignee"
+                      value="待分派"
+                      maxlength="80"
+                    />
+                  </label>
+                </div>
+                <label class="form-label" for="new-order-desc"
+                  >故障现象与发生工况 *</label
+                >
+                <textarea
+                  id="new-order-desc"
+                  rows="3"
+                  required
+                  placeholder="描述报警原文、涉及轴号、是否停线及发生工况。"
+                ></textarea>
+                <div class="action-row">
+                  <button
+                    type="submit"
+                    class="button button-primary"
+                    id="create-order-btn"
+                  >
+                    提交报修并切换至此工单 →
+                  </button>
+                  <button
+                    type="button"
+                    class="button button-light"
+                    id="cancel-new-order"
+                  >
+                    取消
+                  </button>
+                </div>
+              </form>
+              <div class="filter-bar">
+                <label for="order-filter-status">工单状态筛选</label>
+                <select id="order-filter-status">
+                  <option value="">全部状态</option>
+                  <option value="待排查">待排查</option>
+                  <option value="处理中">处理中</option>
+                  <option value="待复核">待复核</option>
+                  <option value="已关闭">已关闭</option>
+                </select>
               </div>
               <div id="overview-orders"></div>
             </section>
@@ -803,8 +1104,107 @@
               <div class="stack">
                 <section class="panel">
                   <div class="panel-head">
-                    <h2>故障信息</h2>
-                    <span class="status pending">根因待确认</span>
+                    <h2>作业前安全确认（LOTO / 作业许可）</h2>
+                    <span class="status pending" id="loto-status-badge"
+                      >待安全签认</span
+                    >
+                  </div>
+                  <p class="small-note">
+                    进围栏、开柜拆检或带电作业前必须先完成安全隔离签认，系统按作业风险等级校验必填项。
+                  </p>
+                  <div class="form-grid">
+                    <label>
+                      <span>作业风险等级</span>
+                      <select id="loto-work-type">
+                        <option value="mechanical_loto">
+                          停机机械拆检（强制 LOTO 上锁挂牌）
+                        </option>
+                        <option value="electrical_live">
+                          带电检测 / 换电池（强制带电许可 + PPE）
+                        </option>
+                        <option value="parameter_change">
+                          参数 / 点表核对（停机维护 + 联锁闭合）
+                        </option>
+                        <option value="observe_only">
+                          围栏外外观观察 / 读屏（低风险）
+                        </option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>签认人 *</span>
+                      <input
+                        id="loto-operator"
+                        value="现场维修员"
+                        maxlength="80"
+                      />
+                    </label>
+                    <label>
+                      <span>LOTO 锁具 / 挂牌号</span>
+                      <input
+                        id="loto-lock-no"
+                        placeholder="机械拆检必填，如 LOTO-03A"
+                        maxlength="80"
+                      />
+                    </label>
+                    <label>
+                      <span>带电作业许可编号</span>
+                      <input
+                        id="loto-permit-no"
+                        placeholder="带电作业必填，如 PTW-2026-01"
+                        maxlength="80"
+                      />
+                    </label>
+                  </div>
+                  <div class="loto-checks">
+                    <label class="check-label"
+                      ><input type="checkbox" id="loto-estop" /><span
+                        >已确认急停拍下 / 维护模式有效</span
+                      ></label
+                    >
+                    <label class="check-label"
+                      ><input type="checkbox" id="loto-power" /><span
+                        >已断开主电源/气源并挂牌上锁（LOTO）</span
+                      ></label
+                    >
+                    <label class="check-label"
+                      ><input type="checkbox" id="loto-zero" /><span
+                        >已完成验电与残压泄放（零能量验证）</span
+                      ></label
+                    >
+                    <label class="check-label"
+                      ><input type="checkbox" id="loto-fence" /><span
+                        >已确认围栏/危险区域清场与安全隔离</span
+                      ></label
+                    >
+                    <label class="check-label"
+                      ><input type="checkbox" id="loto-ppe" /><span
+                        >已穿戴绝缘鞋/手套等防护用品（PPE）</span
+                      ></label
+                    >
+                  </div>
+                  <input
+                    id="loto-note"
+                    class="full-input"
+                    placeholder="安全前检补充说明（可选）"
+                    maxlength="500"
+                  />
+                  <div class="action-row">
+                    <button
+                      class="button button-primary"
+                      id="save-safety-check"
+                    >
+                      提交安全前检签认 →
+                    </button>
+                  </div>
+                  <div id="safety-checks-list" class="mini-timeline"></div>
+                </section>
+
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>故障信息与 AI 辅助诊断</h2>
+                    <span class="status pending" id="diag-order-status"
+                      >根因待确认</span
+                    >
                   </div>
                   <label for="fault-description" class="form-label"
                     >故障现象</label
@@ -812,7 +1212,7 @@
 运动时偶发通讯中断，报警原文与具体工况待核实。</textarea
                   >
                   <p class="small-note">
-                    可继续采集现场观察，也可明确调用已配置的诊断模型。
+                    自动携带当前工单设备机型；可明确调用已配置的诊断模型获取原因、步骤、备件与原文引用。
                   </p>
                   <button class="button button-light" id="run-ai">
                     调用现有 AI 诊断 ↗
@@ -822,9 +1222,91 @@
                   </p>
                   <div id="ai-result" hidden></div>
                 </section>
+
                 <section class="panel">
                   <div class="panel-head">
-                    <h2>下一步 · 补齐现场信息</h2>
+                    <h2>交互式排障检查单（逐轮验证与假设排除）</h2>
+                    <span class="step-label" id="checklist-match-hint"
+                      >规则引导</span
+                    >
+                  </div>
+                  <div class="hypothesis-summary">
+                    <span class="pill-good" id="checklist-confirmed"
+                      >已命中异常 0</span
+                    >
+                    <span class="pill-muted" id="checklist-excluded"
+                      >已排除假设 0</span
+                    >
+                  </div>
+                  <div id="checklist-recommended" class="checklist-list"></div>
+                  <div class="check-entry-box">
+                    <h3>回填检查实测结果</h3>
+                    <div class="form-grid">
+                      <label>
+                        <span>检查项 *</span>
+                        <input
+                          id="check-step-title"
+                          placeholder="点击上方推荐项自动填充，或手动输入检查步骤"
+                          maxlength="240"
+                        />
+                      </label>
+                      <label>
+                        <span>对应候选假设</span>
+                        <input
+                          id="check-hypothesis"
+                          placeholder="如：编码器线缆断芯"
+                          maxlength="300"
+                        />
+                      </label>
+                      <label>
+                        <span>实测读数（可选）</span>
+                        <input
+                          id="check-measured-value"
+                          placeholder="如：23.8 / 绝缘阻值 0.4"
+                          maxlength="120"
+                        />
+                      </label>
+                      <label>
+                        <span>单位（可选）</span>
+                        <input
+                          id="check-unit"
+                          placeholder="V / MΩ / ℃ / mm"
+                          maxlength="40"
+                        />
+                      </label>
+                      <label>
+                        <span>判定结论 *</span>
+                        <select id="check-conclusion">
+                          <option value="confirmed">证实 / 异常命中</option>
+                          <option value="excluded">正常 / 已排除该假设</option>
+                          <option value="inconclusive">现象不明 / 待复核</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>检查人</span>
+                        <input
+                          id="check-operator"
+                          value="现场维修员"
+                          maxlength="80"
+                        />
+                      </label>
+                    </div>
+                    <input
+                      id="check-note"
+                      class="full-input"
+                      placeholder="补充检查细节或异常部位描述"
+                      maxlength="500"
+                    />
+                    <button class="button button-primary" id="save-check-btn">
+                      记录检查结论并更新假设 →
+                    </button>
+                  </div>
+                  <div id="checks-history-list" class="mini-timeline"></div>
+                </section>
+
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>快速补充现场观察</h2>
                     <span class="step-label">信息采集</span>
                   </div>
                   <p class="question">现有记录中，异常与运动状态有关吗？</p>
@@ -872,12 +1354,12 @@
                   <div id="observations-list" class="timeline"></div>
                 </section>
                 <section class="panel">
-                  <h2>进入实际维修前</h2>
+                  <h2>进入维修闭环与交接</h2>
                   <p class="small-note">
-                    确认具体机型、适用版本及现场状态。开柜、拆检、带电检查等作业须按企业规程由具备权限的人员处理。
+                    完成 LOTO 安全签认、排查记录与现场维修后，可前往工单交接页完成跨班次交接或试机验收关闭。
                   </p>
                   <button class="button button-light" data-go="handoff">
-                    整理交接包 ↗
+                    前往工单闭环与交接 ↗
                   </button>
                 </section>
               </aside>
@@ -886,85 +1368,645 @@
           <section data-page="devices" class="view" hidden>
             <section class="panel">
               <div class="panel-head">
-                <h2>设备档案</h2>
-                <span class="status neutral">演示资产</span>
+                <h2>设备资产台账</h2>
+                <button class="button button-primary" id="toggle-new-device">
+                  ＋ 新增设备档案
+                </button>
+              </div>
+              <form id="new-device-form" class="inline-form" hidden>
+                <div class="form-grid">
+                  <label>
+                    <span>资产编号 *</span>
+                    <input
+                      id="dev-id"
+                      required
+                      placeholder="如 RB-021"
+                      pattern="[A-Za-z0-9_-]{2,40}"
+                    />
+                  </label>
+                  <label>
+                    <span>设备名称 *</span>
+                    <input
+                      id="dev-name"
+                      required
+                      placeholder="如 六轴点焊机器人"
+                    />
+                  </label>
+                  <label>
+                    <span>品牌</span>
+                    <input id="dev-brand" value="通用示范" />
+                  </label>
+                  <label>
+                    <span>机型规格</span>
+                    <input id="dev-model" value="generic-six-axis" />
+                  </label>
+                  <label>
+                    <span>车间 / 产线工位 *</span>
+                    <input
+                      id="dev-line"
+                      required
+                      placeholder="如 焊装二线 · 08 工位"
+                    />
+                  </label>
+                  <label>
+                    <span>控制器型号 *</span>
+                    <input id="dev-controller" required placeholder="如 C6-PRO" />
+                  </label>
+                  <label>
+                    <span>固件版本 *</span>
+                    <input id="dev-firmware" required placeholder="如 V3.2.1" />
+                  </label>
+                  <label>
+                    <span>运行状态</span>
+                    <select id="dev-status">
+                      <option value="运行中">运行中</option>
+                      <option value="停机报修中">停机报修中</option>
+                      <option value="待保养">待保养</option>
+                      <option value="现场状态待确认">现场状态待确认</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>累计运行小时</span>
+                    <input
+                      id="dev-hours"
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      value="0"
+                    />
+                  </label>
+                </div>
+                <div class="action-row">
+                  <button
+                    type="submit"
+                    class="button button-primary"
+                    id="create-device-btn"
+                  >
+                    保存设备档案 →
+                  </button>
+                  <button
+                    type="button"
+                    class="button button-light"
+                    id="cancel-new-device"
+                  >
+                    取消
+                  </button>
+                </div>
+              </form>
+              <div id="devices-list" class="device-grid"></div>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <h2 id="device-detail-title">设备档案详情</h2>
+                <span class="status neutral" id="device-detail-tag"
+                  >演示资产</span
+                >
               </div>
               <div class="device-detail">
                 <img src="/api/demo/image" alt="合成机器人示意图" />
-                <dl>
-                  <dt>资产编号</dt>
-                  <dd>RB-014</dd>
-                  <dt>设备名称</dt>
-                  <dd>六轴搬运机器人</dd>
-                  <dt>控制器 / 软件</dt>
-                  <dd>SIM-C6 / Demo 1.0</dd>
-                  <dt>安装位置</dt>
-                  <dd>装配一线 · 03 工位</dd>
-                  <dt>运行与隔离状态</dt>
-                  <dd>尚未现场确认</dd>
-                  <dt>资料适用性</dt>
-                  <dd>合成示例，未绑定真实厂家手册</dd>
-                </dl>
+                <dl id="device-detail-fields"></dl>
               </div>
-              <button class="button button-primary" data-go="vision">
-                为此设备采集影像 →
-              </button>
+              <div class="device-actions-bar">
+                <select id="device-status-select" aria-label="更新设备状态">
+                  <option value="运行中">运行中</option>
+                  <option value="停机报修中">停机报修中</option>
+                  <option value="待保养">待保养</option>
+                  <option value="现场状态待确认">现场状态待确认</option>
+                </select>
+                <button class="button button-light" id="update-device-status">
+                  更新运行状态
+                </button>
+                <button class="button button-light" id="copy-device-link">
+                  复制扫码直达链接
+                </button>
+                <button class="button button-light" id="report-for-device">
+                  为此设备报修 ＋
+                </button>
+                <button class="button button-primary" data-go="vision">
+                  为此设备采集影像 →
+                </button>
+              </div>
             </section>
           </section>
           <section data-page="handoff" class="view" hidden>
+            <section class="panel lifecycle-panel">
+              <div class="panel-head">
+                <h2 id="handoff-order-title">WO-DEMO-014 · 工单闭环与交接</h2>
+                <span class="status pending" id="order-status">待排查</span>
+              </div>
+              <div id="order-lifecycle-bar" class="lifecycle-steps"></div>
+              <div class="action-row" id="order-quick-actions">
+                <button class="button button-primary" id="accept-order-btn">
+                  接单开始处理 →
+                </button>
+                <button class="button button-light" id="export-order">
+                  导出完整工单包 ↓
+                </button>
+              </div>
+            </section>
             <div class="two-column">
-              <section class="panel">
-                <div class="panel-head">
-                  <h2>WO-DEMO-014 · 交接包</h2>
-                  <span class="status pending" id="order-status">待排查</span>
-                </div>
-                <div id="handoff-summary"></div>
-                <label class="form-label" for="assignee">拟交接负责人</label
-                ><select id="assignee">
-                  <option>王工 · 设备工程师（演示）</option>
-                  <option>陈工 · 电气工程师（演示）</option></select
-                ><label class="form-label" for="handoff-note"
-                  >补充交接说明</label
-                ><textarea
-                  id="handoff-note"
-                  placeholder="已完成什么、尚缺什么、需要协助的事项。"
-                ></textarea>
-                <div class="action-row">
-                  <button class="button button-primary" id="save-handoff">
-                    保存交接记录 →</button
-                  ><button class="button button-light" id="export-order">
-                    导出交接包 ↓
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>跨班次交接与转派</h2>
+                    <span class="caption">支持多次交接</span>
+                  </div>
+                  <div id="handoff-summary"></div>
+                  <div class="form-grid">
+                    <label>
+                      <span>拟交接负责人</span>
+                      <select id="assignee">
+                        <option>王工 · 设备工程师（演示）</option>
+                        <option>陈工 · 电气工程师（演示）</option>
+                        <option>李工 · 维修班长</option>
+                        <option>赵工 · 自动化工程师</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>当前班次</span>
+                      <select id="handoff-shift">
+                        <option value="白班">白班</option>
+                        <option value="中班">中班</option>
+                        <option value="夜班">夜班</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="form-label" for="handoff-completed"
+                    >本班已完成检查/措施</label
+                  >
+                  <input
+                    id="handoff-completed"
+                    class="full-input"
+                    placeholder="如：已完成 LOTO、排除了外部供电异常"
+                    maxlength="500"
+                  />
+                  <label class="form-label" for="handoff-pending"
+                    >下班待跟进事项</label
+                  >
+                  <input
+                    id="handoff-pending"
+                    class="full-input"
+                    placeholder="如：待更换编码器线缆并低速空跑验证"
+                    maxlength="500"
+                  />
+                  <label class="form-label" for="handoff-note"
+                    >补充交接说明</label
+                  ><textarea
+                    id="handoff-note"
+                    placeholder="已完成什么、尚缺什么、需要协助的事项。"
+                  ></textarea>
+                  <div class="action-row">
+                    <button class="button button-primary" id="save-handoff">
+                      保存交接记录 →
+                    </button>
+                  </div>
+                  <p class="small-note">
+                    本地保存，不发送外部消息；每次跨班次交接均保留历史记录。
+                  </p>
+                  <p
+                    class="form-status"
+                    id="handoff-status"
+                    aria-live="polite"
+                  ></p>
+                  <div id="handoff-history-list" class="mini-timeline"></div>
+                </section>
+
+                <section class="panel" id="close-order-panel">
+                  <div class="panel-head">
+                    <h2>现场维修记录、试机验证与验收关闭</h2>
+                    <span class="caption">工单闭环</span>
+                  </div>
+                  <p class="small-note" id="close-loto-hint">
+                    闭环前需确认已完成 LOTO 作业前安全签认，并在验证通过前撤除锁具、完成围栏清场。
+                  </p>
+                  <label class="form-label" for="close-actual-cause"
+                    >确认的实际根因 *</label
+                  >
+                  <input
+                    id="close-actual-cause"
+                    class="full-input"
+                    placeholder="如：拖链内编码器信号线弯折断芯导致间歇通讯中断"
+                    maxlength="500"
+                  />
+                  <label class="form-label" for="close-repair-actions"
+                    >实际采取的维修措施 *</label
+                  >
+                  <textarea
+                    id="close-repair-actions"
+                    rows="3"
+                    placeholder="记录更换部件、紧固端子、重新标定零点等具体处理动作。"
+                  ></textarea>
+                  <div class="form-grid">
+                    <label>
+                      <span>试机验证结论 *</span>
+                      <select id="close-verification-result">
+                        <option value="pass">试机验证通过（关闭工单）</option>
+                        <option value="fail">
+                          试机未通过（退回处理中继续排查）
+                        </option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>验证/验收人 *</span>
+                      <input
+                        id="close-verified-by"
+                        value="设备工程师"
+                        maxlength="80"
+                      />
+                    </label>
+                  </div>
+                  <label class="form-label" for="close-verification-note"
+                    >试机验证依据（低速空跑/自动节拍观察）*</label
+                  >
+                  <input
+                    id="close-verification-note"
+                    class="full-input"
+                    placeholder="如：低速空跑 3 周期无异响，自动连续运行 20 节拍无报警"
+                    maxlength="500"
+                  />
+                  <label class="check-label">
+                    <input type="checkbox" id="close-loto-removed" />
+                    <span>已撤除全部 LOTO 锁具、恢复安全防护并确认围栏内无人员</span>
+                  </label>
+                  <button class="button button-primary" id="close-order-btn">
+                    提交试机验证并闭环 →
                   </button>
-                </div>
-                <p class="small-note">
-                  本地保存，不发送通知；交接不代表已完成维修验证。
-                </p>
-                <p
-                  class="form-status"
-                  id="handoff-status"
-                  aria-live="polite"
-                ></p>
-              </section>
-              <section class="panel">
-                <div class="panel-head">
-                  <h2>已关联视觉证据</h2>
-                  <span class="caption">人工确认</span>
-                </div>
-                <div id="linked-evidence"></div>
-              </section>
+                  <p
+                    class="form-status"
+                    id="close-order-status"
+                    aria-live="polite"
+                  ></p>
+                </section>
+
+                <section class="panel" id="reopen-order-panel" hidden>
+                  <div class="panel-head">
+                    <h2>已关闭工单 · 复发重开</h2>
+                    <span class="status good">历史记录已冻结</span>
+                  </div>
+                  <p class="small-note">
+                    已关闭工单不可覆盖历史记录；若同类故障复发，请发起复发重开以生成关联新工单。
+                  </p>
+                  <div class="form-grid">
+                    <label>
+                      <span>复发优先级</span>
+                      <select id="reopen-priority">
+                        <option value="P0-停线">P0-停线</option>
+                        <option value="P1-一般">P1-一般</option>
+                        <option value="P2-隐患">P2-隐患</option>
+                      </select>
+                    </label>
+                    <label>
+                      <span>复发原因说明 *</span>
+                      <input
+                        id="reopen-reason"
+                        placeholder="描述复发现象与发生时间"
+                        maxlength="500"
+                      />
+                    </label>
+                  </div>
+                  <div class="action-row">
+                    <button
+                      type="button"
+                      class="button button-primary"
+                      id="draft-case-from-order"
+                    >
+                      ✦ 沉淀为经验案例草稿（待审核）
+                    </button>
+                    <button class="button button-light" id="reopen-order-btn">
+                      生成复发重开新工单 ↗
+                    </button>
+                  </div>
+                </section>
+              </div>
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>已关联视觉证据</h2>
+                    <span class="caption">人工确认</span>
+                  </div>
+                  <div id="linked-evidence"></div>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>本工单领用备件消耗</h2>
+                    <span class="caption" id="order-parts-cost">合计 ¥0</span>
+                  </div>
+                  <div class="form-grid">
+                    <label>
+                      <span>选择库存备件</span>
+                      <select id="order-part-sku"></select>
+                    </label>
+                    <label>
+                      <span>领用数量</span>
+                      <input
+                        id="order-part-qty"
+                        type="number"
+                        min="1"
+                        max="100"
+                        value="1"
+                      />
+                    </label>
+                  </div>
+                  <input
+                    id="order-part-note"
+                    class="full-input"
+                    placeholder="领用用途说明（如：更换3轴拖链编码器线）"
+                    maxlength="300"
+                  />
+                  <button class="button button-light" id="consume-order-part">
+                    领用备件并扣减库存 →
+                  </button>
+                  <div id="order-parts-list" class="mini-timeline"></div>
+                </section>
+              </div>
+            </div>
+          </section>
+          <section data-page="operations" class="view" hidden>
+            <div class="two-column">
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>TPM 预防性点检与保养计划</h2>
+                    <button class="button button-primary" id="toggle-new-pm">
+                      ＋ 新建保养计划
+                    </button>
+                  </div>
+                  <form id="new-pm-form" class="inline-form" hidden>
+                    <div class="form-grid">
+                      <label>
+                        <span>设备 *</span>
+                        <select id="pm-device" required></select>
+                      </label>
+                      <label>
+                        <span>周期（天）*</span>
+                        <input
+                          id="pm-cycle"
+                          type="number"
+                          min="1"
+                          max="1825"
+                          value="30"
+                          required
+                        />
+                      </label>
+                    </div>
+                    <label class="form-label" for="pm-title">保养/点检项目名称 *</label>
+                    <input
+                      id="pm-title"
+                      class="full-input"
+                      required
+                      placeholder="如：月度底座与关节法兰螺栓力矩抽检"
+                    />
+                    <label class="form-label" for="pm-items"
+                      >检查要点（每行一条）</label
+                    >
+                    <textarea
+                      id="pm-items"
+                      rows="3"
+                      placeholder="按力矩表抽检底座地脚螺栓&#10;检查各关节法兰防松标记无错位"
+                    ></textarea>
+                    <div class="action-row">
+                      <button type="submit" class="button button-primary">
+                        保存保养计划 →
+                      </button>
+                      <button
+                        type="button"
+                        class="button button-light"
+                        id="cancel-new-pm"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                  <div id="pm-plans-list" class="checklist-list"></div>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>最近 TPM 点检执行记录</h2>
+                    <span class="caption">异常自动转工单</span>
+                  </div>
+                  <div id="pm-executions-list" class="mini-timeline"></div>
+                </section>
+              </div>
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>备件台账与安全库存预警</h2>
+                    <button class="button button-primary" id="toggle-new-part">
+                      ＋ 新增备件
+                    </button>
+                  </div>
+                  <form id="new-part-form" class="inline-form" hidden>
+                    <div class="form-grid">
+                      <label>
+                        <span>备件编码 SKU *</span>
+                        <input
+                          id="part-sku"
+                          required
+                          pattern="[A-Za-z0-9_-]{2,40}"
+                          placeholder="如 SP-MTR-02"
+                        />
+                      </label>
+                      <label>
+                        <span>备件名称 *</span>
+                        <input
+                          id="part-name"
+                          required
+                          placeholder="如 2轴伺服电机"
+                        />
+                      </label>
+                      <label>
+                        <span>规格型号</span>
+                        <input id="part-spec" placeholder="如 1.5kW 带抱闸" />
+                      </label>
+                      <label>
+                        <span>分类</span>
+                        <select id="part-category">
+                          <option value="电气">电气</option>
+                          <option value="机械">机械</option>
+                          <option value="控制">控制</option>
+                          <option value="传感器">传感器</option>
+                          <option value="通用">通用</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>适配机型</span>
+                        <input id="part-models" value="generic-six-axis" />
+                      </label>
+                      <label>
+                        <span>初始库存</span>
+                        <input id="part-stock" type="number" min="0" value="2" />
+                      </label>
+                      <label>
+                        <span>安全库存阈值</span>
+                        <input id="part-min" type="number" min="0" value="1" />
+                      </label>
+                      <label>
+                        <span>单位</span>
+                        <input id="part-unit" value="件" />
+                      </label>
+                      <label>
+                        <span>库位</span>
+                        <input id="part-location" placeholder="如 B区-02架" />
+                      </label>
+                      <label>
+                        <span>单价（元）</span>
+                        <input id="part-cost" type="number" min="0" step="0.01" value="0" />
+                      </label>
+                    </div>
+                    <div class="action-row">
+                      <button type="submit" class="button button-primary">
+                        保存备件 →
+                      </button>
+                      <button
+                        type="button"
+                        class="button button-light"
+                        id="cancel-new-part"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                  <div class="filter-bar">
+                    <label class="check-label">
+                      <input type="checkbox" id="parts-low-only" />
+                      <span>仅显示低库存预警备件</span>
+                    </label>
+                  </div>
+                  <div id="parts-list" class="checklist-list"></div>
+                </section>
+              </div>
             </div>
           </section>
           <section data-page="knowledge" class="view" hidden>
-            <section class="panel">
-              <div class="panel-head">
-                <h2>当前知识资料</h2>
-                <span class="status pending">合成样例 · 待专业审核</span>
+            <section class="panel ops-kpi-strip" id="kb-summary">
+              <div class="ops-kpi-item">
+                <span>基础知识文档</span>
+                <strong id="kb-base-count">0</strong>
+                <small>含手册 / 故障码 / 点表样例</small>
               </div>
-              <p class="small-note">
-                用于验证检索与诊断流程，不能作为实际机器人作业依据。
-              </p>
-              <div id="knowledge-list"></div>
+              <div class="ops-kpi-item">
+                <span>企业受控上传资料</span>
+                <strong id="kb-uploaded-count">0</strong>
+                <small>PDF 按真实页码解析</small>
+              </div>
+              <div class="ops-kpi-item">
+                <span>待审核案例草稿</span>
+                <strong id="kb-draft-count">0</strong>
+                <small>草稿绝不进入正式检索</small>
+              </div>
+              <div class="ops-kpi-item">
+                <span>已发布生效案例</span>
+                <strong id="kb-published-count">0</strong>
+                <small>实时纳入按机型约束检索</small>
+              </div>
             </section>
+            <div class="two-column">
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>经验案例生命周期（草稿 → 审核发布 → 撤回）</h2>
+                    <button class="button button-primary" id="toggle-new-case">
+                      ＋ 起草经验案例
+                    </button>
+                  </div>
+                  <p class="small-note">
+                    已关闭工单可在「工单交接」页一键沉淀草稿；草稿需经工程师审核发布后才会生效并按设备机型参与检索，失效案例可随时撤回。
+                  </p>
+                  <form id="new-case-form" class="inline-form" hidden>
+                    <div class="form-grid">
+                      <label>
+                        <span>案例标题 *</span>
+                        <input
+                          id="case-title"
+                          required
+                          placeholder="如：E2001 拖链编码器线缆间歇断芯定位"
+                        />
+                      </label>
+                      <label>
+                        <span>适用机型 *</span>
+                        <input id="case-model" value="generic-six-axis" required />
+                      </label>
+                      <label>
+                        <span>控制器</span>
+                        <input id="case-controller" placeholder="如 SIM-C6" />
+                      </label>
+                      <label>
+                        <span>关联报警码</span>
+                        <input id="case-alarm" placeholder="如 E2001" />
+                      </label>
+                    </div>
+                    <label class="form-label" for="case-symptom">故障现象 *</label>
+                    <textarea id="case-symptom" rows="2" required></textarea>
+                    <label class="form-label" for="case-cause">确认根因 *</label>
+                    <input id="case-cause" class="full-input" required />
+                    <label class="form-label" for="case-resolution"
+                      >经验证的处理措施 *</label
+                    >
+                    <textarea id="case-resolution" rows="2" required></textarea>
+                    <label class="form-label" for="case-parts">关联备件（可选）</label>
+                    <input id="case-parts" class="full-input" />
+                    <div class="action-row">
+                      <button type="submit" class="button button-primary">
+                        提交案例草稿（待审核）→
+                      </button>
+                      <button
+                        type="button"
+                        class="button button-light"
+                        id="cancel-new-case"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </form>
+                  <div class="filter-bar">
+                    <label for="case-filter-status">案例状态筛选</label>
+                    <select id="case-filter-status">
+                      <option value="">全部案例</option>
+                      <option value="draft">待审核草稿</option>
+                      <option value="published">已发布生效</option>
+                      <option value="withdrawn">已撤回</option>
+                    </select>
+                  </div>
+                  <div id="cases-list" class="checklist-list"></div>
+                </section>
+              </div>
+              <div class="stack">
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>上传企业受控维修资料</h2>
+                    <span class="caption">PDF / MD / TXT</span>
+                  </div>
+                  <p class="small-note">
+                    上传的手册保存至独立运行时受控目录并即时纳入检索；PDF 按真实页码切分定位，绝不覆盖基础目录。
+                  </p>
+                  <div class="action-row">
+                    <input
+                      type="file"
+                      id="kb-upload-file"
+                      accept=".md,.txt,.pdf,application/pdf,text/markdown,text/plain"
+                    />
+                    <button
+                      type="button"
+                      class="button button-primary"
+                      id="kb-upload-btn"
+                    >
+                      上传并解析入库 →
+                    </button>
+                  </div>
+                  <p class="form-status" id="kb-upload-status" aria-live="polite"></p>
+                </section>
+                <section class="panel">
+                  <div class="panel-head">
+                    <h2>当前知识资料库</h2>
+                    <span class="status pending">区分样例与企业资料</span>
+                  </div>
+                  <p class="small-note">
+                    自动扫描全部可用资料；合成样例仅供演示，正式作业以审核发布的案例及原厂授权手册为准。
+                  </p>
+                  <div id="knowledge-list"></div>
+                </section>
+              </div>
+            </div>
           </section>
           <footer class="page-footer">
             <span>机维 / ROBOT CARE</span
