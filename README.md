@@ -1,4 +1,4 @@
-> **v0.6 企业试点候选版**：新增可选实名登录、角色权限、双人仿真修复审批、哈希链审计及离线备份恢复。部署步骤与边界见 [企业试点部署与验收](docs/企业试点部署与验收.md)。当前尚未完成企业实机及现场验收。开源许可 AGPL-3.0-only，权重和现场数据不随源码发布。
+> **v0.7 企业试点候选版**：在 v0.6 安全能力（实名登录、四角色权限、双人审批、哈希链审计、离线备份恢复）之上，新增四个业务域——设备台账与工单生命周期（含 LOTO 安全门）、知识案例审核发布、TPM 预防性维护与备件库存、工业视觉缺陷标注与 YOLO 导出。工作台 API 从 30 增至 61 个，全量 Python 测试 128 项通过。部署步骤与边界见 [企业试点部署与验收](docs/企业试点部署与验收.md)。**当前尚未完成企业实机及现场验收**：设备与知识为合成示例，通用 YOLO 权重不含工业缺陷类别。开源许可 AGPL-3.0-only，权重和现场数据不随源码发布。
 
 # 工业机器人维修诊断助手（robot-maintenance-assistant）
 
@@ -33,7 +33,7 @@
 
 ## v3 产品与企业试点方向
 
-新增开发规划见 [v3 产品与企业试点方案](docs/PRD-v3-工业机器人维修工作台与企业试点方案.md)（2026-11-24）：围绕具体设备建设交互排障、证据校验、工单与案例审核闭环，并分阶段推进企业试点。该文档为规划，不代表以下现有功能已完成升级。
+规划与分阶段落地见 [v3 产品与企业试点方案](docs/PRD-v3-工业机器人维修工作台与企业试点方案.md)。其中多阶段能力已在 v0.7 实现：设备台账与工单生命周期（`src/workbench/factory.py`）、知识案例审核发布（`knowledge.py`）、TPM 与备件（`operations.py`）、工业视觉标注（`vision.py`）。仍属规划/待现场验证的部分：真实 PLC 协议接入、授权厂家手册、专用工业缺陷模型训练指标、多租户隔离与企业现场签字验收。
 
 ## 一、项目架构
 
@@ -93,7 +93,7 @@ robot-maintenance-assistant/
 │   ├── llm/client.py          # 统一模型网关（DeepSeek/Claude/OpenAI 兼容）
 │   ├── rag/                   # 入库/向量库/混合检索（BM25 兜底）
 │   ├── agent/                 # LangGraph 诊断图 + 工具层 + multimodal/
-│   ├── workbench/             # 统一多模态工作台（app/agent/plc，约 1300 行）
+│   ├── workbench/             # 工作台：app/agent/plc/security + factory/knowledge/operations/vision（v0.7）
 │   ├── evals/                 # 评测集管理 + LLM-as-Judge
 │   └── api/main.py            # FastAPI 诊断服务
 ├── ui/app.py                  # Streamlit 诊断界面（v0.2 体验版）
@@ -102,7 +102,7 @@ robot-maintenance-assistant/
 ├── data/                      # knowledge/（脱敏样例）· models/（YOLO11n）· workbench/（SQLite）
 ├── evals/                     # eval_set.json（30 条）+ reports/（5 份评测报告，含 v1→v2 对比）
 ├── docs/                      # PRD v2/v3/v3.1 + 工作台/PLC/多模态/技术说明
-├── tests/                     # 94 项 Python 测试 + browser/（18 项浏览器测试）
+├── tests/                     # 128 项 Python 测试 + browser/（浏览器测试）
 ├── main.py                    # 统一入口：默认 workbench，另有 ui/api/ingest/eval/check
 ├── 启动维修工作台.cmd          # Windows 双击启动
 └── .venv/                     # Python 3.12 虚拟环境（已就绪）
