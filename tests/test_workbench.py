@@ -125,7 +125,18 @@ def test_ai_unconfigured_returns_actionable_error(client, monkeypatch):
     monkeypatch.setattr(src.config, "diagnosis_ready", lambda: False)
     response = client.post("/api/diagnosis", json={"description": "偶发通讯中断"})
     assert response.status_code == 503
-    assert "尚未配置" in response.json()["detail"]
+    detail = response.json()["detail"]
+    # 提示必须说明缺什么、怎么修、以及不配置时仍可用的本地流程
+    assert "LLM_API_KEY" in detail and "env" in detail
+    assert "本机证据融合" in detail
+
+
+def test_bootstrap_reports_model_capabilities(client):
+    """界面与诊断接口必须共用同一套能力口径，且不暴露密钥。"""
+    caps = client.get("/api/bootstrap").json()["capabilities"]
+    assert set(caps) == {"text_model", "embedding", "vision_model", "local"}
+    assert caps["local"] is True and isinstance(caps["text_model"], bool)
+    assert not any("key" in k.lower() or "secret" in k.lower() for k in caps)
 
 
 def test_camera_capture_metadata_survives_review_and_reload(client, monkeypatch):

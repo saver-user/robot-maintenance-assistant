@@ -43,6 +43,9 @@ button {
 }
 button:disabled {
   opacity: 0.5;
+  cursor: not-allowed;
+}
+button:disabled:not([title*="禁用"]) {
   cursor: wait;
 }
 button:focus-visible,
@@ -726,6 +729,11 @@ input[type="range"] {
   color: #7b8c96;
   margin: 10px 0;
   line-height: 1.8;
+}
+.small-note.model-missing {
+  color: #c98a5e;
+  border-left: 2px solid #c98a5e;
+  padding-left: 8px;
 }
 .step-label {
   font-size: 9px;

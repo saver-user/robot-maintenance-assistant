@@ -224,6 +224,23 @@ async function refresh() {
   $("#sidebar-health").textContent = "已连接";
   $("#sidebar-health").style.color = "#a5d2b5";
   renderModel();
+  renderDiagnosisModelState();
+}
+
+// 未配置模型时提前说明原因与处理方式，避免点击后才弹出难以理解的 503
+function renderDiagnosisModelState() {
+  const ready = Boolean(state.data?.capabilities?.text_model);
+  const button = $("#run-ai");
+  const note = $("#ai-model-note");
+  if (!button || !note) return;
+  button.disabled = !ready;
+  button.title = ready
+    ? "调用已配置的文本诊断模型"
+    : "当前运行环境未配置文本诊断模型，已禁用";
+  note.textContent = ready
+    ? "已配置文本诊断模型；调用会访问 .env 中的外部网关，结果须人工复核。"
+    : "当前运行环境未配置文本诊断模型，AI 诊断已停用。请在项目根目录 .env 设置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 后重启服务；容器环境需通过 env_file 或 -e 注入。现场信息采集与本机证据融合不受影响，可继续使用。";
+  note.classList.toggle("model-missing", !ready);
 }
 function renderModel() {
   const m = state.data?.vision;

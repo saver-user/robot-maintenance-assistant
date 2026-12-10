@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from pydantic import AwareDatetime, BaseModel, Field
 
+from src.config import model_capabilities
 from src.workbench.agent import AgentService, build_agent_router
 from src.workbench.factory import (
     build_factory_router,
@@ -191,6 +192,8 @@ def bootstrap():
         "diagnostic_checks": diagnostic_checks,
         "dashboard": dashboard,
         "vision": model_status(),
+        # 纯布尔能力位，不暴露密钥/网关地址；供前端在点击前提示模型状态
+        "capabilities": model_capabilities(),
         "synthetic": all(d.get("synthetic") for d in devices),
     }
 
@@ -533,10 +536,17 @@ class AIRequest(BaseModel):
 @app.post("/api/diagnosis")
 def ai_diagnosis(body: AIRequest):
     """Explicit UI action only; existing configured external model may be called."""
+    # 运行时从 config 模块取，保持 monkeypatch 可注入（测试与降级逻辑依赖此点）
     from src.config import diagnosis_ready
 
     if not diagnosis_ready():
-        raise HTTPException(503, "尚未配置诊断模型，请先使用现场信息采集流程")
+        raise HTTPException(
+            503,
+            "当前运行环境未配置文本诊断模型（缺少 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL）。"
+            "如需 AI 诊断：在项目根目录 .env 填入模型网关配置后重启服务；"
+            "Docker 环境需通过 env_file 或 -e 注入这些变量。"
+            "不配置也可继续使用现场信息采集与本机证据融合流程（不调用外部模型）。",
+        )
     robot_model = (body.robot_model or "").strip() or "generic-six-axis"
     if not body.robot_model and body.order_id:
         db = connection()
