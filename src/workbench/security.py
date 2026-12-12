@@ -147,6 +147,14 @@ def _audit_action_label(method: str, path: str) -> str:
         return "撤回经验案例"
     if path == "/api/knowledge/cases":
         return "起草经验案例"
+    if path == "/api/face-auth/verify":
+        return "人脸识别权限核验"
+    if path.startswith("/api/face-auth/profiles"):
+        return "维护授权人脸档案"
+    if path == "/api/face-auth/config":
+        return "变更人脸权限门禁策略"
+    if path == "/api/face-auth/lock":
+        return "锁定人脸操作权限"
     return f"{method} {path}"
 
 

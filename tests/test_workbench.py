@@ -74,7 +74,7 @@ def test_real_inference_contract_and_review_gate(client, monkeypatch):
     )
     assert result.status_code == 200
     evidence = result.json()
-    assert evidence["mode"] == "yolo" and evidence["synthetic"] is True
+    assert evidence["mode"] == "patchcore_ssim" and evidence["synthetic"] is True
     assert evidence["detections"][0]["label"] == "person"
     assert client.get(evidence["image_url"]).headers["content-type"] == "image/jpeg"
     route = f"/api/orders/{ORDER}/evidence/{evidence['id']}"
@@ -152,7 +152,7 @@ def test_camera_capture_metadata_survives_review_and_reload(client, monkeypatch)
     )
     assert response.status_code == 200
     evidence = response.json()
-    assert evidence["mode"] == "yolo" and evidence["synthetic"] is False
+    assert evidence["mode"] == "patchcore_ssim" and evidence["synthetic"] is False
     capture = evidence["capture"]
     assert capture == {
         "source": "camera",

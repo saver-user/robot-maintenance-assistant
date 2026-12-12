@@ -309,13 +309,7 @@ test("default entry opens the unified workspace", async () => {
   }
 });
 
-test("new camera detection is reviewed only after actual YOLO results are visible", async (t) => {
-  try {
-    await fs.access(path.join(root, "data/models/yolo11n.pt"));
-  } catch {
-    t.skip("Local YOLO weights unavailable");
-    return;
-  }
+test("new camera detection is reviewed only after actual industrial vision results are visible", async () => {
   await reset();
   await withPage(async (p) => {
     await p.locator("#agent-open-camera").click();
@@ -335,7 +329,7 @@ test("new camera detection is reviewed only after actual YOLO results are visibl
     const result = await response;
     assert.equal(result.status(), 200, await result.text());
     const detection = await result.json();
-    assert.equal(detection.mode, "yolo");
+    assert.equal(detection.mode, "patchcore_ssim");
     assert.equal(detection.capture.source, "camera");
     assert.ok(detection.capture.device_label);
     await p.waitForFunction(
@@ -347,7 +341,7 @@ test("new camera detection is reviewed only after actual YOLO results are visibl
     await diagnose(p);
     assert.match(
       await p.locator("#agent-sources").innerText(),
-      /YOLO 影像证据/,
+      /工业视觉异常证据/,
     );
     assert.equal(await p.locator("#agent-approve").isDisabled(), false);
   });

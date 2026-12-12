@@ -129,7 +129,11 @@ export function initAgent({
           null,
           (image.payload.mode === "illustrative"
             ? "示例 · 固定标注"
-            : "YOLO · " + image.payload.detections.length + " 个目标") +
+            : image.payload.mode === "industrial_fusion"
+              ? "工业融合 · " + image.payload.detections.length + " 处异常"
+              : image.payload.mode === "patchcore_ssim"
+                ? "PatchCore+SSIM · " + image.payload.detections.length + " 处热点"
+                : "机械故障 AI · " + image.payload.detections.length + " 处故障") +
             " / " +
             (image.confirmed ? "已核对" : "待核对"),
         ),
@@ -551,7 +555,7 @@ export function initAgent({
     $("pending-image").src = previewURL;
     $("pending").hidden = false;
     $("pending-note").textContent =
-      file.name + " · 尚未检测，运行统一诊断时执行 YOLO";
+      file.name + " · 尚未检测，运行统一诊断时执行 PatchCore+SSIM 工业检测";
     $("reviewed").checked = false;
     changed();
     renderImageCount();
@@ -634,7 +638,7 @@ export function initAgent({
     controls();
   });
   async function detectPending() {
-    message("正在执行本地 YOLO 图片检测…");
+    message("正在执行 PatchCore + ORB/SSIM 工业异常检测…");
     const form = new FormData();
     form.append("file", pending.file);
     form.append("synthetic", "false");

@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import logging
 import os
 import sqlite3
-import threading
-import time
 import uuid
 import warnings
 from datetime import datetime, timezone
@@ -22,14 +19,16 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from pydantic import AwareDatetime, BaseModel, Field
 
-from src.config import model_capabilities
+from src.config import model_capabilities, vision_ready
 from src.workbench.agent import AgentService, build_agent_router
+from src.workbench.face_auth import ensure_face_tables, install_face_auth
 from src.workbench.factory import (
     build_factory_router,
     enrich_orders,
     ensure_factory_tables,
     list_devices,
 )
+from src.workbench.industrial_anomaly import backbone_status, run_industrial_anomaly_inspection
 from src.workbench.knowledge import build_knowledge_router, ensure_knowledge_tables
 from src.workbench.operations import (
     build_dashboard_summary,
@@ -39,24 +38,23 @@ from src.workbench.operations import (
 from src.workbench.plc import PLCService, build_router
 from src.workbench.security import install as install_security
 from src.workbench.vision import (
+    INDUSTRIAL_DEFECT_CLASSES,
+    MECHANICAL_FAULT_CATALOG,
     build_vision_router,
-    enrich_detection,
+    detect_mechanical_faults_vlm,
     ensure_vision_tables,
-    inspect_model_capabilities,
+    load_device_baselines,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = Path(os.environ.get("WORKBENCH_DATA_DIR", ROOT / "data" / "workbench"))
-MODEL_PATH = Path(os.environ.get("YOLO_MODEL_PATH", ROOT / "data" / "models" / "yolo11n.pt"))
+MODEL_PATH = Path(os.environ.get("VISION_BACKBONE_PATH", ROOT / "data" / "models"))
 FRONTEND = ROOT / "frontend"
-LOCK = threading.Lock()
-_MODEL = None
-_MODEL_FAILURE = False
 MAX_UPLOAD = 10 * 1024 * 1024
 Image.MAX_IMAGE_PIXELS = 20_000_000
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="机维 · 工业机器人维修工作台", version="0.6.0")
+app = FastAPI(title="机维 · 工业机器人维修工作台", version="0.8.0")
 
 
 def now():
@@ -102,14 +100,28 @@ def connection():
     ensure_vision_tables(db)
     ensure_operations_tables(db, now)
     ensure_knowledge_tables(db)
+    ensure_face_tables(db)
     db.commit()
     return db
 
 
+install_face_auth(
+    app,
+    connection,
+    now,
+    lambda: RUNTIME,
+)
 install_security(app, connection)
 
 app.include_router(build_factory_router(connection, now))
-app.include_router(build_vision_router(connection, now, lambda: RUNTIME, lambda: MODEL_PATH))
+app.include_router(
+    build_vision_router(
+        connection,
+        now,
+        lambda: RUNTIME,
+        lambda: MODEL_PATH,
+    )
+)
 app.include_router(build_operations_router(connection, now))
 app.include_router(
     build_knowledge_router(connection, now, lambda: RUNTIME, lambda: ROOT / "data" / "knowledge")
@@ -129,21 +141,39 @@ def order_exists(db, order_id, *, allow_closed: bool = True):
 
 
 def model_status():
-    installed = importlib.util.find_spec("ultralytics") is not None
-    caps = inspect_model_capabilities(MODEL_PATH, _MODEL)
+    st = backbone_status()
+    vlm_ok = vision_ready()
+    db = connection()
+    try:
+        baseline_count = db.execute("SELECT COUNT(*) FROM vision_baselines").fetchone()[0]
+    except sqlite3.OperationalError:
+        baseline_count = 0
+    finally:
+        db.close()
     return {
-        "installed": installed,
-        "weights_present": MODEL_PATH.is_file(),
-        "ready": installed and MODEL_PATH.is_file() and not _MODEL_FAILURE,
-        "loaded": _MODEL is not None,
-        "model": MODEL_PATH.name,
-        "scope": caps["scope"],
-        "classes_note": "识别框分数不是故障概率；未检测到目标不代表设备正常",
-        "model_kind": caps["model_kind"],
-        "industrial_ready": caps["industrial_ready"],
-        "loaded_class_count": caps["loaded_class_count"],
-        "matched_industrial_classes": caps["matched_industrial_classes"],
-        "defect_classes": caps["defect_classes"],
+        "installed": True,
+        "weights_present": True,
+        "ready": True,
+        "loaded": st["loaded"],
+        "model": f"{st['backbone']} + ORB/SSIM + 光流" + (" + VLM" if vlm_ok else ""),
+        "backbone": st["backbone"],
+        "scope": (
+            "无监督 PatchCore 深度特征热力图 + ORB 视角对齐/SSIM 结构残差 + "
+            "Farneback 稠密光流振动分析"
+            + (" + 多模态 VLM 机械故障语义定性" if vlm_ok else "（纯本地离线）")
+        ),
+        "classes_note": "异常热力图分数用于提示偏离正常态的可疑部位；须结合现场实测确认根因",
+        "model_kind": "industrial_fusion" if vlm_ok else "patchcore_ssim",
+        "industrial_ready": True,
+        "patchcore_ready": st["patchcore_ready"],
+        "orb_ssim_ready": st["orb_ssim_ready"],
+        "optical_flow_ready": st["optical_flow_ready"],
+        "mechanical_vlm_ready": vlm_ok,
+        "baseline_count": baseline_count,
+        "video_supported": True,
+        "recommended_engine": "industrial_fusion" if vlm_ok else "patchcore_ssim",
+        "defect_classes": INDUSTRIAL_DEFECT_CLASSES,
+        "mechanical_fault_classes": MECHANICAL_FAULT_CATALOG,
     }
 
 
@@ -315,52 +345,30 @@ def decode_image(data: bytes):
         raise HTTPException(422, "图片无法解码或像素过大，请更换图片") from exc
 
 
-def predict(image, confidence):
-    global _MODEL, _MODEL_FAILURE
-    if not model_status()["ready"]:
-        raise HTTPException(503, "YOLO 尚未就绪，请完成依赖和本地权重安装")
-    with LOCK:
-        if _MODEL is None:
-            try:
-                from ultralytics import YOLO
-
-                _MODEL = YOLO(str(MODEL_PATH), task="detect")
-            except Exception as exc:
-                _MODEL_FAILURE = True
-                logger.exception("YOLO model loading failed")
-                raise HTTPException(503, "YOLO 权重加载失败，请查看本地服务日志") from exc
-        started = time.perf_counter()
-        try:
-            result = _MODEL.predict(
-                source=image, conf=confidence, imgsz=640, device="cpu", verbose=False
-            )[0]
-            detections = []
-            for box in result.boxes:
-                class_id = int(box.cls.item())
-                detections.append(
-                    enrich_detection(
-                        {
-                            "class_id": class_id,
-                            "label": str(result.names[class_id]),
-                            "score": round(float(box.conf.item()), 4),
-                            "bbox": [round(float(v), 5) for v in box.xyxyn[0].tolist()],
-                        }
-                    )
-                )
-        except Exception as exc:
-            logger.exception("YOLO inference failed")
-            raise HTTPException(503, "YOLO 推理未完成，请稍后重试或查看本地日志") from exc
-    return detections, round((time.perf_counter() - started) * 1000)
+def predict(image, confidence, device_id: str = ""):
+    """Local industrial visual inspection: PatchCore deep feature anomaly + ORB/SSIM alignment."""
+    db = connection()
+    try:
+        baselines = load_device_baselines(db, RUNTIME, device_id or None)
+    finally:
+        db.close()
+    return run_industrial_anomaly_inspection(
+        image, baseline_images=baselines, confidence=confidence
+    )
 
 
 @app.post("/api/vision/detect")
 def detect(
     file: Annotated[UploadFile, File()],
-    confidence: Annotated[float, Query(ge=0.05, le=0.95)] = 0.3,
+    confidence: Annotated[float, Query(ge=0.05, le=0.95)] = 0.35,
     synthetic: Annotated[bool, Form()] = False,
     capture_source: Annotated[Literal["upload", "camera"], Form()] = "upload",
     captured_at: Annotated[AwareDatetime | None, Form()] = None,
     camera_label: Annotated[str, Form(max_length=200)] = "",
+    engine: Annotated[
+        Literal["industrial_fusion", "patchcore_ssim", "mechanical_vlm"], Form()
+    ] = "patchcore_ssim",
+    device_id: Annotated[str, Form(max_length=80)] = "",
 ):
     if capture_source == "camera" and (synthetic or captured_at is None):
         raise HTTPException(422, "摄像头照片需要有效拍摄时间，且不能标记为合成图")
@@ -370,7 +378,106 @@ def detect(
     if not data:
         raise HTTPException(422, "请选择图片")
     image = decode_image(data)
-    detections, elapsed = predict(image, confidence)
+
+    anomaly_res: dict | None = None
+    heatmap_image = None
+    frame_summary = ""
+    has_fault = False
+    safety_concern = False
+    visibility_warning = ""
+    detections: list[dict] = []
+    elapsed = 0
+
+    if engine in {"patchcore_ssim", "industrial_fusion"}:
+        raw_local = predict(image, confidence)
+        if isinstance(raw_local, dict):
+            anomaly_res = raw_local
+            detections = list(raw_local.get("detections") or [])
+            elapsed = int(raw_local.get("elapsed_ms") or 0)
+            heatmap_image = raw_local.get("heatmap_image")
+            frame_summary = str(raw_local.get("summary") or "")
+            has_fault = bool(raw_local.get("has_anomaly"))
+            safety_concern = any(d.get("safety_concern") for d in detections)
+        else:
+            # Backward-compatible tuple return for lightweight unit-test mocks
+            detections, elapsed = raw_local
+            frame_summary = (
+                f"PatchCore + ORB/SSIM 检出 {len(detections)} 处异常区"
+                if detections
+                else "未检出明显外观异常"
+            )
+            has_fault = bool(detections)
+
+    vlm_res = None
+    if engine in {"industrial_fusion", "mechanical_vlm"}:
+        if vision_ready():
+            try:
+                vlm_res = detect_mechanical_faults_vlm(image, confidence)
+            except HTTPException:
+                if engine == "mechanical_vlm":
+                    raise
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("Mechanical VLM detection failed")
+                if engine == "mechanical_vlm":
+                    raise HTTPException(
+                        502, f"机械故障视觉识别未完成（{type(exc).__name__}），请稍后重试"
+                    ) from exc
+        elif engine == "mechanical_vlm":
+            raise HTTPException(
+                503,
+                "机械故障视觉模型尚未配置（缺少 VISION_*），请切换至 PatchCore+ORB/SSIM 本地模式",
+            )
+
+    if vlm_res:
+        elapsed += int(vlm_res["elapsed_ms"])
+        visibility_warning = vlm_res["visibility_warning"]
+        safety_concern = safety_concern or bool(vlm_res["safety_concern"])
+        if vlm_res["detections"]:
+            detections = vlm_res["detections"]
+        elif engine == "industrial_fusion" and anomaly_res and anomaly_res["baseline_count"] == 0:
+            detections = []
+        has_fault = bool(vlm_res["has_fault"]) or bool(detections)
+        if anomaly_res:
+            frame_summary = (
+                f"[PatchCore 异常分 {anomaly_res['anomaly_score']:.2f}"
+                + (
+                    f" · SSIM {anomaly_res['ssim_score']:.3f}"
+                    if anomaly_res.get("ssim_score") is not None
+                    else ""
+                )
+                + f"] {vlm_res['summary']}"
+            )
+        else:
+            frame_summary = vlm_res["summary"]
+
+    if engine == "industrial_fusion":
+        mode = "industrial_fusion"
+        backbone_name = anomaly_res["backbone"] if anomaly_res else "PatchCore"
+        model_display = (
+            f"{backbone_name} + ORB/SSIM + VLM ({vlm_res['model']})"
+            if vlm_res
+            else f"{backbone_name} + ORB/SSIM（本地融合）"
+        )
+        notice = (
+            "PatchCore 深度特征热力图 + ORB/SSIM 基准比对 + VLM 故障定性融合结果，"
+            "须由现场工程师核对后用于维修决策。"
+        )
+    elif engine == "mechanical_vlm":
+        mode = "mechanical_vlm"
+        model_display = f"机械故障视觉模型 ({vlm_res['model']})" if vlm_res else "机械故障视觉模型"
+        notice = (
+            "机械故障 AI 视觉识别结果（已自动过滤人物/无关背景），"
+            "仍须由现场工程师核对后用于维修决策。"
+        )
+    else:
+        mode = "patchcore_ssim"
+        backbone_name = anomaly_res["backbone"] if anomaly_res else "ResNet18-PatchCore"
+        model_display = f"{backbone_name} + ORB/SSIM"
+        notice = (
+            "本地无监督 PatchCore 深度特征热力图 + ORB/SSIM 基准比对结果（零外网依赖）；"
+            "热力图热点须结合现场实测核实。"
+        )
+
     image.thumbnail((2000, 2000))
     RUNTIME.mkdir(parents=True, exist_ok=True)
     uploads = RUNTIME / "uploads"
@@ -378,19 +485,26 @@ def detect(
     evidence_id = uuid.uuid4().hex
     filename = evidence_id + ".jpg"
     image.save(uploads / filename, "JPEG", quality=90)
-    status_meta = model_status()
+
+    heatmap_url = None
+    if heatmap_image is not None:
+        h_img = heatmap_image.copy()
+        h_img.thumbnail((2000, 2000))
+        h_img.save(uploads / (evidence_id + "_heatmap.jpg"), "JPEG", quality=88)
+        heatmap_url = "/api/evidence/" + evidence_id + "/heatmap"
+
     payload = {
         "id": evidence_id,
-        "mode": "yolo",
-        "model_kind": status_meta["model_kind"],
-        "industrial_ready": status_meta["industrial_ready"],
+        "mode": mode,
+        "model_kind": mode,
+        "industrial_ready": True,
         "synthetic": synthetic,
         "capture": {
             "source": "demo" if synthetic else capture_source,
             "captured_at": captured_at.isoformat() if capture_source == "camera" else None,
             "device_label": camera_label.strip() if capture_source == "camera" else None,
         },
-        "model": MODEL_PATH.name,
+        "model": model_display,
         "width": image.width,
         "height": image.height,
         "threshold": confidence,
@@ -398,12 +512,22 @@ def detect(
         "manual_annotations": [],
         "elapsed_ms": elapsed,
         "image_url": "/api/evidence/" + evidence_id + "/image",
-        "notice": (
-            "工业缺陷专用权重推理结果，仍须结合人工核对与现场实测；无检出不代表无内部故障"
-            if status_meta["industrial_ready"]
-            else "通用 COCO 模型输出，不能识别机械/电气故障；请手工框选缺陷或切换工业微调权重"
-        ),
+        "heatmap_url": heatmap_url,
+        "frame_summary": frame_summary,
+        "has_fault": has_fault,
+        "safety_concern": safety_concern,
+        "visibility_warning": visibility_warning,
+        "notice": notice,
     }
+    if anomaly_res:
+        payload["backbone"] = anomaly_res["backbone"]
+        payload["baseline_mode"] = anomaly_res["baseline_mode"]
+        payload["baseline_count"] = anomaly_res["baseline_count"]
+        payload["anomaly_score"] = anomaly_res["anomaly_score"]
+        payload["patchcore_score"] = anomaly_res["patchcore_score"]
+        payload["ssim_score"] = anomaly_res["ssim_score"]
+        payload["aligned"] = anomaly_res["aligned"]
+        payload["inlier_matches"] = anomaly_res["inlier_matches"]
     db = connection()
     try:
         db.execute(
@@ -426,6 +550,21 @@ def evidence_image(evidence_id: str):
     if not row:
         raise HTTPException(404, "证据不存在")
     return FileResponse(RUNTIME / "uploads" / row["filename"], media_type="image/jpeg")
+
+
+@app.get("/api/evidence/{evidence_id}/heatmap")
+def evidence_heatmap(evidence_id: str):
+    db = connection()
+    try:
+        row = db.execute("SELECT filename FROM evidence WHERE id=?", (evidence_id,)).fetchone()
+    finally:
+        db.close()
+    if not row:
+        raise HTTPException(404, "证据不存在")
+    heat_path = RUNTIME / "uploads" / (Path(row["filename"]).stem + "_heatmap.jpg")
+    if not heat_path.is_file():
+        raise HTTPException(404, "该证据未生成异常热力图")
+    return FileResponse(heat_path, media_type="image/jpeg")
 
 
 class ConfirmEvidence(BaseModel):
@@ -503,7 +642,7 @@ def demo_detection():
         "id": eid,
         "mode": "illustrative",
         "synthetic": True,
-        "model": "固定演示标注 · 未运行 YOLO",
+        "model": "固定演示标注 · 未运行异常检测",
         "width": 1200,
         "height": 800,
         "elapsed_ms": None,

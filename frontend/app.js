@@ -1,5 +1,7 @@
 import { initSecurity } from "./security.js";
 await initSecurity();
+import { initFaceAuth } from "./face-auth.js?v=1.0.0";
+await initFaceAuth();
 import { CameraController } from "./camera.js";
 import { initPLC } from "./plc.js?v=0.9.1";
 import { initAgent } from "./agent.js?v=0.9.1";
@@ -12,6 +14,13 @@ const state = {
   data: null,
   result: null,
   file: null,
+  videoFile: null,
+  videoReport: null,
+  activeVideoFrame: -1,
+  visionEngine: null,
+  liveInspecting: false,
+  liveBusy: false,
+  liveTimer: null,
   busy: false,
   view: "vision",
   selected: -1,
@@ -41,9 +50,9 @@ const views = {
     "PLC 智能体",
   ],
   vision: [
-    "VISUAL EVIDENCE / 视觉取证",
-    "把现场影像，变成排障线索",
-    "拍照或上传图片、定位可见目标，经人工核对后，进入维修流程。",
+    "VISUAL EVIDENCE / 视觉与视频机械故障识别",
+    "把现场影像与视频，变成机械排障线索",
+    "支持上传机械故障视频抽帧分析、摄像头实时巡检与静态图定位，经人工核对后进入维修流程。",
     "视觉取证",
   ],
   overview: [
@@ -176,7 +185,10 @@ function conclusionLabel(c) {
 function selectView(name) {
   if (!views[name]) name = "agent";
   if (name !== "agent") agentWorkbench.closeCamera();
-  if (name !== "vision") closeCamera();
+  if (name !== "vision") {
+    closeCamera();
+    $("#uploaded-video")?.pause?.();
+  }
   state.view = name;
   $$("[data-page]").forEach((x) => (x.hidden = x.dataset.page !== name));
   $$("[data-view]").forEach((x) => {
@@ -196,7 +208,10 @@ function selectView(name) {
   if (name === "plc") plcWorkbench.load();
   if (name === "agent") agentWorkbench.load();
   if (name === "diagnosis" && state.data) loadChecklist();
-  if (name === "vision") loadDatasetSummary();
+  if (name === "vision") {
+    loadDatasetSummary();
+    loadBaselines();
+  }
   if (name === "operations") loadOperations();
   if (name === "handoff" && state.data) loadOrderParts();
   history.replaceState(null, "", location.search + "#" + name);
@@ -242,45 +257,164 @@ function renderDiagnosisModelState() {
     : "当前运行环境未配置文本诊断模型，AI 诊断已停用。请在项目根目录 .env 设置 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL 后重启服务；容器环境需通过 env_file 或 -e 注入。现场信息采集与本机证据融合不受影响，可继续使用。";
   note.classList.toggle("model-missing", !ready);
 }
+function selectedVisionEngine() {
+  const m = state.data?.vision;
+  if (!state.visionEngine && m) {
+    state.visionEngine = m.mechanical_vlm_ready ? "industrial_fusion" : "patchcore_ssim";
+  }
+  const sel = $("#vision-engine");
+  if (sel && state.visionEngine && sel.value !== state.visionEngine) {
+    sel.value = state.visionEngine;
+  }
+  return state.visionEngine || "patchcore_ssim";
+}
+function engineReady(engine) {
+  const m = state.data?.vision;
+  if (!m) return false;
+  if (engine === "mechanical_vlm") return Boolean(m.mechanical_vlm_ready);
+  return Boolean(m.ready);
+}
 function renderModel() {
   const m = state.data?.vision;
   if (!m) return;
-  $("#model-name").textContent = m.model;
+  const engine = selectedVisionEngine();
+  const ready = engineReady(engine);
+  const isFusion = engine === "industrial_fusion";
+  const vlmOk = Boolean(m.mechanical_vlm_ready);
+
+  if ($("#engine-badge")) {
+    $("#engine-badge").replaceChildren(
+      document.createTextNode(isFusion ? "PatchCore+SSIM+VLM " : "PatchCore+SSIM "),
+      el("span", "mini-tag", isFusion ? "FUSION" : "LOCAL"),
+    );
+  }
+  $("#model-name").textContent = isFusion
+    ? `${m.backbone || "ResNet18-PatchCore"} + ORB/SSIM + 光流` + (vlmOk ? " + VLM" : "（离线融合）")
+    : `${m.backbone || "ResNet18-PatchCore"} + ORB/SSIM（纯本地无监督）`;
   if ($("#model-scope-text")) {
-    $("#model-scope-text").textContent =
-      m.scope || "通用目标检测 · 非工业缺陷专用权重";
+    $("#model-scope-text").textContent = isFusion
+      ? "无监督深度特征异常热力图 + ORB 视角对齐/SSIM 残差 + 稠密光流振动分析 + 多模态故障定性"
+      : "零外网依赖：本地 ResNet18 PatchCore 特征记忆库热力图 + ORB/SSIM 正常基准比对 + 光流振动分析";
   }
   const banner = $("#model-capability-banner");
   if (banner) {
-    if (m.industrial_ready) {
-      banner.className = "ai-meta-box";
-      banner.textContent = `✓ 已加载工业缺陷专用权重（${m.model}），支持可见外观缺陷辅助定位，仍须人工复核。`;
-    } else {
-      banner.className = "ai-warning";
-      banner.textContent = `⚠ 当前权重为通用 COCO 模型（${m.model}），不含工业机器人缺陷类别，无法直接识别器械故障；请使用下方手工标框沉淀样本或示教器/外观提取。`;
-    }
+    banner.className = "ai-meta-box";
+    const baseNote =
+      m.baseline_count > 0
+        ? `当前设备库已建 ${m.baseline_count} 张正常基准图（高精度对比模式）。`
+        : "尚未录入正常基准图（当前使用无基准自检热力图；录入 1 张设备正常照可显著提升细微缺陷检出率）。";
+    banner.textContent = isFusion
+      ? `✓ 已启用四位一体工业异常视觉引擎（PatchCore + ORB/SSIM + 光流${vlmOk ? " + VLM 定性" : ""}）。${baseNote}`
+      : `✓ 已启用纯本地离线异常热力图引擎（PatchCore + ORB/SSIM + 光流）。${baseNote}`;
   }
-  $("#footer-model").textContent = m.ready
-    ? m.industrial_ready
-      ? "YOLO · 工业权重已就绪"
-      : "YOLO · 通用 CPU 已就绪"
-    : "YOLO · 等待配置";
-  $("#model-state").textContent = m.ready ? "已就绪" : "未就绪";
-  $("#model-state").className = "status " + (m.ready ? "good" : "pending");
-  const runBlocked = !m.ready || state.busy || state.cameraOpen;
+  $("#footer-model").textContent = isFusion
+    ? "PatchCore · ORB/SSIM · 光流 · VLM"
+    : "PatchCore · ORB/SSIM · 本地离线";
+  $("#model-state").textContent = ready ? "已就绪" : "未就绪";
+  $("#model-state").className = "status " + (ready ? "good" : "pending");
+  if ($("#run-detection-label")) {
+    $("#run-detection-label").textContent = state.videoFile
+      ? "运行视频光流与异常热力图分析"
+      : isFusion
+        ? "运行工业融合异常检测"
+        : "运行本地 PatchCore+SSIM 热力图检测";
+  }
+  const runBlocked = !ready || state.busy || state.cameraOpen;
   $("#run-detection").disabled = runBlocked;
+  if ($("#run-video-analyze")) {
+    $("#run-video-analyze").disabled = !ready || state.busy || !state.videoFile;
+  }
   updateCameraControls();
-  // 按钮置灰时给出明确原因，避免"已就绪却点不了"的困惑
-  if (!m.ready) {
-    $("#run-detection").title = "需要安装 ultralytics 与本地权重";
+  if (!ready) {
+    $("#run-detection").title = "工业视觉引擎初始化中";
   } else if (state.cameraOpen) {
-    $("#run-detection").title = "请先拍照或关闭摄像头，再运行检测";
+    $("#run-detection").title = "请先拍照、开启实时巡检或关闭摄像头";
   } else if (state.busy) {
     $("#run-detection").title = "正在处理中，请稍候";
   } else {
-    $("#run-detection").title = "执行真实本地目标检测（未选图片时使用合成示意图）";
+    $("#run-detection").title = isFusion
+      ? "运行 PatchCore 热力图 + ORB/SSIM 基准比对 + VLM 故障定性"
+      : "运行纯本地 PatchCore + ORB/SSIM 无监督异常热力图检测";
   }
 }
+$("#vision-engine")?.addEventListener("change", (e) => {
+  state.visionEngine = e.target.value;
+  renderModel();
+});
+async function loadBaselines() {
+  const list = $("#baselines-list");
+  const badge = $("#baseline-count-badge");
+  if (!list) return;
+  try {
+    const devId = state.deviceId || "RB-014";
+    const res = await api(
+      "/api/vision/baselines?device_id=" + encodeURIComponent(devId),
+    );
+    const items = res.baselines || [];
+    if (badge) badge.textContent = `${items.length} 张基准 (${devId})`;
+    list.replaceChildren();
+    if (!items.length) {
+      list.append(
+        el(
+          "p",
+          "small-note",
+          `设备 ${devId} 尚无正常基准图；点击上方上传 1 张正常状态照即可建立 PatchCore 记忆库。`,
+        ),
+      );
+      return;
+    }
+    items.forEach((b) => {
+      const card = el("div", "baseline-card");
+      const thumb = el("img");
+      thumb.src = b.image_url;
+      thumb.alt = b.label;
+      const meta = el("div", "baseline-meta");
+      meta.append(
+        el("strong", null, b.label),
+        el("small", "small-note", `${b.width}×${b.height}`),
+      );
+      const del = el("button", "text-button", "删除");
+      del.type = "button";
+      del.onclick = async () => {
+        try {
+          await api(`/api/vision/baselines/${encodeURIComponent(b.id)}`, {
+            method: "DELETE",
+          });
+          await loadBaselines();
+          await refresh();
+          toast("已移除该正常基准图");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      };
+      card.append(thumb, meta, del);
+      list.append(card);
+    });
+  } catch {
+    list.replaceChildren(el("p", "small-note", "等待加载设备正常基准库"));
+  }
+}
+$("#baseline-upload")?.addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("device_id", state.deviceId || "RB-014");
+    form.append(
+      "label",
+      $("#baseline-label")?.value.trim() || `${state.deviceId || "RB-014"} 正常基准态`,
+    );
+    await api("/api/vision/baselines", { method: "POST", body: form });
+    if ($("#baseline-label")) $("#baseline-label").value = "";
+    await loadBaselines();
+    await refresh();
+    toast("正常基准图已录入，PatchCore 记忆库与 ORB/SSIM 基准已即时更新");
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
 async function loadChecklist() {
   const order = activeOrder();
   if (!order) return;
@@ -737,6 +871,12 @@ function renderData() {
     img.src = x.payload.image_url;
     img.alt = "已确认的视觉证据";
     const detail = el("div");
+    const engineLabel =
+      x.payload.mode === "industrial_fusion"
+        ? "工业融合 (PatchCore+SSIM+VLM)"
+        : x.payload.mode === "patchcore_ssim"
+          ? "PatchCore+ORB/SSIM"
+          : "机械故障视觉";
     detail.append(
       el(
         "strong",
@@ -744,12 +884,14 @@ function renderData() {
         x.payload.mode === "illustrative"
           ? "固定演示标注 · 合成影像"
           : x.payload.synthetic
-            ? "真实 YOLO · 合成示意图"
-            : x.payload.capture?.source === "camera"
-              ? "真实 YOLO · 摄像头采集"
-              : "真实 YOLO · 上传图片",
+            ? `${engineLabel} · 合成示意图`
+            : x.payload.capture?.source === "video"
+              ? `${engineLabel} · 视频关键帧 (${x.payload.capture.timestamp_label || ""})`
+              : x.payload.capture?.source === "camera"
+                ? `${engineLabel} · 摄像头采集`
+                : `${engineLabel} · 上传图片`,
       ),
-      el("p", null, x.payload.review_note || "未补充文字观察"),
+      el("p", null, x.payload.review_note || x.payload.frame_summary || "未补充文字观察"),
       el("p", null, formatTime(x.created_at)),
     );
     if (x.payload.capture?.source === "camera") {
@@ -826,8 +968,65 @@ function renderCaptureDetails(capture) {
       : "";
 }
 let localImageURL = null;
+let localVideoURL = null;
 function imageError(message) {
   toast(message, true);
+}
+function isVideoFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.startsWith("video/")) return true;
+  return /\.(mp4|webm|mov|avi|mkv|m4v)$/i.test(file.name || "");
+}
+function closeVideoMode(keepReport = false) {
+  if (localVideoURL) {
+    URL.revokeObjectURL(localVideoURL);
+    localVideoURL = null;
+  }
+  state.videoFile = null;
+  const videoEl = $("#uploaded-video");
+  if (videoEl) {
+    videoEl.pause();
+    videoEl.removeAttribute("src");
+    videoEl.load();
+  }
+  if ($("#video-panel")) $("#video-panel").hidden = true;
+  if (!keepReport) {
+    state.videoReport = null;
+    state.activeVideoFrame = -1;
+    if ($("#video-report-panel")) $("#video-report-panel").hidden = true;
+  }
+  if (!state.cameraOpen) {
+    $("#image-source").hidden = false;
+    $("#drop-zone").hidden = false;
+  }
+  if (state.data) renderModel();
+}
+function useVideoFile(file) {
+  if (state.busy) return false;
+  if (!isVideoFile(file)) {
+    return imageError("请选择 MP4、WebM、MOV、AVI 或 MKV 格式的设备视频");
+  }
+  if (file.size > 50 * 1024 * 1024) {
+    return imageError("上传视频不能超过 50 MB");
+  }
+  closeCamera();
+  closeVideoMode(false);
+  localVideoURL = URL.createObjectURL(file);
+  state.videoFile = file;
+  state.file = null;
+  state.capture = null;
+  const videoEl = $("#uploaded-video");
+  videoEl.src = localVideoURL;
+  $("#video-filename").textContent = file.name;
+  $("#video-meta").textContent = `${(file.size / (1024 * 1024)).toFixed(1)} MB · 待分析`;
+  $("#video-meta").className = "status neutral";
+  $("#video-panel").hidden = false;
+  $("#image-source").textContent = "视频分析模式";
+  $("#image-source").className = "status neutral";
+  $("#drop-zone").hidden = true;
+  if (state.data) renderModel();
+  toast("故障视频已载入；点击“识别视频中的机械故障”开始抽帧分析");
+  return true;
 }
 async function useFile(file, capture = { source: "upload" }) {
   if (state.busy) return false;
@@ -851,6 +1050,7 @@ async function useFile(file, capture = { source: "upload" }) {
   if (localImageURL) URL.revokeObjectURL(localImageURL);
   localImageURL = tempURL;
   closeCamera();
+  closeVideoMode(false);
   state.file = file;
   state.capture = capture;
   renderCaptureDetails(capture);
@@ -876,13 +1076,21 @@ async function useFile(file, capture = { source: "upload" }) {
   toast(
     capture.source === "camera"
       ? "拍摄成功，照片已载入工作台"
-      : "图片已载入；点击“运行 YOLO 检测”开始本地推理",
+      : "图片已载入；点击“运行工业融合异常检测”生成异常热力图与故障定位",
   );
   return true;
 }
 $("#image-upload").addEventListener("change", (e) => {
   if (e.target.files[0]) useFile(e.target.files[0]);
   e.target.value = "";
+});
+$("#video-upload")?.addEventListener("change", (e) => {
+  if (e.target.files[0]) useVideoFile(e.target.files[0]);
+  e.target.value = "";
+});
+$("#close-video")?.addEventListener("click", () => {
+  closeVideoMode(false);
+  adjustImage();
 });
 const dropZone = $("#drop-zone");
 ["dragenter", "dragover"].forEach((name) =>
@@ -898,12 +1106,15 @@ const dropZone = $("#drop-zone");
   }),
 );
 dropZone.addEventListener("drop", (e) => {
-  if (e.dataTransfer.files[0]) useFile(e.dataTransfer.files[0]);
+  const dropped = e.dataTransfer.files[0];
+  if (!dropped) return;
+  if (isVideoFile(dropped)) useVideoFile(dropped);
+  else useFile(dropped);
 });
 function setBusy(
   value,
-  label = "正在执行本地 YOLO 推理",
-  hint = "首次加载模型需要稍候",
+  label = "正在执行视觉识别",
+  hint = "请稍候，分析完成后自动显示定位框",
 ) {
   state.busy = value;
   $("#loading-overlay strong").textContent = label;
@@ -911,6 +1122,7 @@ function setBusy(
   $("#loading-overlay").hidden = !value;
   $("#load-demo").disabled = value;
   $("#image-upload").disabled = value;
+  if ($("#video-upload")) $("#video-upload").disabled = value;
   $("#threshold").disabled = value;
   $("#attach-evidence").disabled = value;
   renderModel();
@@ -980,6 +1192,13 @@ async function loadDatasetSummary() {
     textEl.textContent = "等待登录后查看工业样本统计";
   }
 }
+function severityClass(sev) {
+  if (sev === "紧急") return "sev-urgent";
+  if (sev === "高") return "sev-high";
+  if (sev === "中") return "sev-medium";
+  if (sev === "低") return "sev-low";
+  return "";
+}
 function renderResult() {
   const r = state.result;
   $("#detection-overlay").replaceChildren();
@@ -990,8 +1209,28 @@ function renderResult() {
   $("#detection-timing").textContent = r
     ? r.mode === "illustrative"
       ? "固定演示标注"
-      : r.elapsed_ms + " ms · CPU · 阈值 " + r.threshold
+      : r.mode === "mechanical_vlm"
+        ? `${r.elapsed_ms} ms · 机械故障 AI · 阈值 ${r.threshold}`
+        : r.elapsed_ms + " ms · CPU · 阈值 " + r.threshold
     : "尚未检测";
+  const summaryBanner = $("#detection-summary-banner");
+  if (summaryBanner) {
+    if (r && (r.frame_summary || r.safety_concern || r.visibility_warning)) {
+      summaryBanner.hidden = false;
+      summaryBanner.className = r.safety_concern
+        ? "ai-warning fault-urgent-banner"
+        : r.detections.length > 0
+          ? "ai-warning"
+          : "ai-meta-box";
+      summaryBanner.textContent =
+        (r.safety_concern ? "⚠ 检测到紧急/高危机械安全隐患：" : "") +
+        (r.frame_summary || "") +
+        (r.visibility_warning ? `（画面提示：${r.visibility_warning}）` : "");
+    } else {
+      summaryBanner.hidden = true;
+      summaryBanner.textContent = "";
+    }
+  }
   (state.annotations || []).forEach((ann) => {
     const [x1, y1, x2, y2] = ann.bbox;
     const mark = el("div", "detection-box manual-box");
@@ -1005,7 +1244,7 @@ function renderResult() {
   renderAnnotations();
   if (!r) {
     $("#result-notice").textContent =
-      "通用模型尚未训练机器人缺陷类别；无检测结果不代表设备正常。";
+      "视觉识别仅负责肉眼可见异常，内部故障与根因仍须结合现场实测核对。";
     return;
   }
   $("#result-notice").textContent = r.notice;
@@ -1014,16 +1253,21 @@ function renderResult() {
       el(
         "p",
         "empty-copy",
-        "本次未检出当前模型支持的目标。请勿据此判断设备正常；可在下方开启手工标框记录缺陷并沉淀训练样本。",
+        r.mode === "mechanical_vlm"
+          ? "当前画面未检出明显可见机械故障（已自动过滤人物/无关背景）。如怀疑内部或隐蔽故障，请结合示教器报警、PLC 信号与现场实测排查。"
+          : "本次未检出当前模型支持的目标。请勿据此判断设备正常；可在下方开启手工标框记录缺陷或切换机械故障 AI 识别。",
       ),
     );
     return;
   }
   r.detections.forEach((box, i) => {
     const [x1, y1, x2, y2] = box.bbox;
+    const sevCls = severityClass(box.severity);
     const mark = el(
       "div",
-      "detection-box" + (i === state.selected ? " selected" : ""),
+      "detection-box" +
+        (sevCls ? " " + sevCls : "") +
+        (i === state.selected ? " selected" : ""),
     );
     mark.style.left = x1 * 100 + "%";
     mark.style.top = y1 * 100 + "%";
@@ -1034,18 +1278,21 @@ function renderResult() {
       el(
         "span",
         null,
-        displayLabel +
+        (box.severity && box.is_industrial ? `[${box.severity}] ` : "") +
+          displayLabel +
           (box.score === null ? "" : " " + Math.round(box.score * 100) + "%"),
       ),
     );
     $("#detection-overlay").append(mark);
     const row = el(
       "button",
-      "detection-item" + (i === state.selected ? " selected" : ""),
+      "detection-item" +
+        (sevCls ? " " + sevCls : "") +
+        (i === state.selected ? " selected" : ""),
     );
     row.type = "button";
-    row.append(
-      el("span", null, String(i + 1).padStart(2, "0")),
+    const titleWrap = el("div", "detection-item-main");
+    titleWrap.append(
       el(
         "strong",
         null,
@@ -1053,6 +1300,20 @@ function renderResult() {
           ? `${displayLabel}（${box.severity}）`
           : displayLabel,
       ),
+    );
+    const detailBits = [
+      box.location ? `部位：${box.location}` : "",
+      box.description || "",
+    ].filter(Boolean);
+    if (detailBits.length) {
+      titleWrap.append(el("p", "small-note", detailBits.join(" · ")));
+    }
+    if (box.advice) {
+      titleWrap.append(el("p", "detection-advice", `建议：${box.advice}`));
+    }
+    row.append(
+      el("span", null, String(i + 1).padStart(2, "0")),
+      titleWrap,
       el(
         "small",
         null,
@@ -1066,52 +1327,354 @@ function renderResult() {
     $("#detection-results").append(row);
   });
 }
-async function showResult(result) {
+function syncHeatmapOverlay() {
+  const heatImg = $("#heatmap-image");
+  const toggleWrap = $("#heatmap-toggle-wrap");
+  const toggleInput = $("#toggle-heatmap");
+  if (!heatImg || !toggleWrap || !toggleInput) return;
+  const url = state.result?.heatmap_url;
+  if (!url) {
+    toggleWrap.hidden = true;
+    heatImg.hidden = true;
+    heatImg.removeAttribute("src");
+    return;
+  }
+  toggleWrap.hidden = false;
+  if (heatImg.getAttribute("src") !== url) {
+    heatImg.src = url;
+  }
+  heatImg.hidden = !toggleInput.checked;
+}
+$("#toggle-heatmap")?.addEventListener("change", syncHeatmapOverlay);
+
+function renderAnomalyMetrics(r) {
+  const bar = $("#anomaly-metrics-bar");
+  if (!bar) return;
+  if (!r || (r.anomaly_score === undefined && r.patchcore_score === undefined)) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  bar.replaceChildren();
+  const score = Number(r.anomaly_score ?? 0);
+  const pc = Number(r.patchcore_score ?? 0);
+  const items = [
+    [
+      "综合异常分",
+      score.toFixed(2),
+      score >= 0.65 ? "error" : score >= 0.4 ? "pending" : "good",
+    ],
+    ["PatchCore 特征分", pc.toFixed(2), pc >= 0.6 ? "pending" : "neutral"],
+    [
+      "ORB/SSIM 结构相似度",
+      r.ssim_score !== null && r.ssim_score !== undefined
+        ? `${Number(r.ssim_score).toFixed(3)}${r.aligned ? " · 已配准" : ""}`
+        : "无基准自检",
+      r.ssim_score !== null && r.ssim_score !== undefined ? "good" : "neutral",
+    ],
+    [
+      "正常基准库",
+      r.baseline_count > 0 ? `${r.baseline_count} 张记忆库` : "0 张（建议录入）",
+      r.baseline_count > 0 ? "good" : "pending",
+    ],
+  ];
+  items.forEach(([label, value, tone]) => {
+    const chip = el("div", "anomaly-metric-chip");
+    chip.append(el("small", null, label), el("span", "status " + tone, value));
+    bar.append(chip);
+  });
+}
+
+async function showResult(result, { skipRefresh = false } = {}) {
   state.result = result;
   state.annotations = result.manual_annotations || [];
   state.draftBbox = null;
   if ($("#draw-preview-box")) $("#draw-preview-box").hidden = true;
   renderCaptureDetails(result.capture);
   state.selected = 0;
+  $("#drop-zone").hidden = false;
+  $("#image-source").hidden = false;
   $("#evidence-image").src = result.image_url;
+  const isVideo = result.capture?.source === "video";
+  const engineText =
+    result.mode === "illustrative"
+      ? "固定演示标注"
+      : result.mode === "industrial_fusion"
+        ? "PatchCore+SSIM+VLM 融合"
+        : result.mode === "patchcore_ssim"
+          ? "PatchCore+ORB/SSIM 本地"
+          : "机械故障视觉分析";
   $("#evidence-image").alt = result.synthetic
-    ? "合成机器人示意图；" +
-      (result.mode === "illustrative" ? "固定演示标注" : "真实 YOLO 推理结果")
-    : result.capture?.source === "camera"
-      ? "摄像头照片的 YOLO 检测结果"
-      : "上传图片的 YOLO 检测结果";
+    ? `合成机器人示意图；${engineText}`
+    : isVideo
+      ? `视频关键帧 ${result.capture.timestamp_label || ""} ${engineText}`
+      : result.capture?.source === "camera"
+        ? `摄像头照片的${engineText}`
+        : `上传图片的${engineText}`;
   $("#image-source").textContent =
     result.mode === "illustrative"
       ? "合成影像 · 固定演示标注"
-      : result.synthetic
-        ? "合成示意图 · 真实 YOLO 推理"
-        : result.capture?.source === "camera"
-          ? "摄像头采集 · 真实 YOLO 推理"
-          : "本机影像 · 真实 YOLO 推理";
+      : isVideo
+        ? `视频关键帧 ${result.capture.timestamp_label || ""} · ${engineText}`
+        : result.synthetic
+          ? `合成示意图 · ${engineText}`
+          : result.capture?.source === "camera"
+            ? `摄像头采集 · ${engineText}`
+            : `本机影像 · ${engineText}`;
   $("#image-source").className =
-    "status " + (result.synthetic ? "pending" : "good");
+    "status " +
+    (result.safety_concern ? "error" : result.synthetic ? "pending" : "good");
   $("#image-name").textContent = result.synthetic
     ? "robot-demo.png"
-    : state.file
-      ? state.file.name
-      : "检测图片";
+    : isVideo
+      ? `${result.capture.device_label || "故障视频"} @ ${result.capture.timestamp_label || ""}`
+      : state.file
+        ? state.file.name
+        : "检测图片";
   $("#image-size").textContent = result.width + " × " + result.height;
   $("#review-confirm").checked = false;
   $("#evidence-status").textContent = "";
+  syncHeatmapOverlay();
+  renderAnomalyMetrics(result);
   renderResult();
   loadDatasetSummary();
-  await refresh();
+  if (!skipRefresh) await refresh();
 }
+function renderOpticalFlowChart(flow) {
+  const box = $("#video-flow-box");
+  if (!box) return;
+  if (!flow || !flow.available || !(flow.series || []).length) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  box.replaceChildren();
+  const head = el("div", "video-flow-head");
+  const tone =
+    flow.vibration_level === "运动平稳"
+      ? "good"
+      : flow.vibration_level.includes("明显")
+        ? "error"
+        : "pending";
+  head.append(
+    el("strong", null, "OpenCV Farneback 稠密光流 · 机械振动能量曲线"),
+    el("span", "status " + tone, flow.vibration_level),
+  );
+  const stats = el(
+    "p",
+    "small-note",
+    `平均运动 ${flow.avg_flow} px/帧 · 峰值 ${flow.max_peak_flow} px/帧 · ` +
+      `高频振动占比 ${Math.round((flow.hf_vibration_ratio || 0) * 100)}%` +
+      (flow.dominant_hz ? ` · 主频约 ${flow.dominant_hz} Hz` : "") +
+      ` · 方向反转 ${flow.direction_reversals || 0} 次`,
+  );
+
+  const series = flow.series;
+  const W = 560;
+  const H = 110;
+  const pad = 12;
+  const maxY = Math.max(2.0, ...series.map((p) => Number(p.peak_flow || 0)));
+  const ptsPeak = series.map((p, i) => {
+    const x = pad + (i / Math.max(1, series.length - 1)) * (W - pad * 2);
+    const y = H - pad - (Number(p.peak_flow || 0) / maxY) * (H - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const ptsMean = series.map((p, i) => {
+    const x = pad + (i / Math.max(1, series.length - 1)) * (W - pad * 2);
+    const y = H - pad - (Number(p.mean_flow || 0) / maxY) * (H - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("class", "flow-svg");
+  const area = document.createElementNS(ns, "polygon");
+  area.setAttribute(
+    "points",
+    `${pad},${H - pad} ${ptsPeak.join(" ")} ${W - pad},${H - pad}`,
+  );
+  area.setAttribute("fill", "rgba(18, 104, 120, 0.14)");
+  const peakLine = document.createElementNS(ns, "polyline");
+  peakLine.setAttribute("points", ptsPeak.join(" "));
+  peakLine.setAttribute("fill", "none");
+  peakLine.setAttribute("stroke", "#d95f2b");
+  peakLine.setAttribute("stroke-width", "2");
+  const meanLine = document.createElementNS(ns, "polyline");
+  meanLine.setAttribute("points", ptsMean.join(" "));
+  meanLine.setAttribute("fill", "none");
+  meanLine.setAttribute("stroke", "#126878");
+  meanLine.setAttribute("stroke-width", "1.6");
+  svg.append(area, meanLine, peakLine);
+
+  const legend = el(
+    "div",
+    "flow-legend",
+    "橙线：95% 峰值运动/冲击幅值 · 青线：整帧平均光流幅值（时间范围 " +
+      `${series[0].timestamp_label} ~ ${series[series.length - 1].timestamp_label}）`,
+  );
+  box.append(head, stats, svg, legend);
+}
+function renderVideoReport() {
+  const report = state.videoReport;
+  const panel = $("#video-report-panel");
+  if (!panel) return;
+  if (!report) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  $("#video-fault-count").textContent = String(report.total_detections || 0);
+  const badge = $("#video-severity-badge");
+  badge.textContent = report.has_fault
+    ? `最高风险：${report.highest_severity}`
+    : "未见明显机械故障";
+  badge.className =
+    "status " +
+    (report.safety_concern || report.highest_severity === "紧急"
+      ? "error"
+      : report.has_fault
+        ? "pending"
+        : "good");
+
+  const summaryBox = $("#video-summary-box");
+  summaryBox.replaceChildren();
+  summaryBox.append(
+    el(
+      "p",
+      report.safety_concern ? "ai-warning fault-urgent-banner" : "ai-meta-box",
+      `${report.overall_summary}（视频时长 ${report.duration_sec}s · 采样 ${report.sampled_frames} 帧 · ` +
+        `最高 PatchCore 异常分 ${Number(report.max_anomaly_score || 0).toFixed(2)} · 耗时 ${report.elapsed_ms} ms）`,
+    ),
+  );
+  if ((report.dynamic_anomalies || []).length) {
+    const dyn = el("div", "video-sub-list");
+    dyn.append(el("strong", null, "光流与跨帧动态机械异常："));
+    const ul = el("ul");
+    report.dynamic_anomalies.forEach((item) => ul.append(el("li", null, item)));
+    dyn.append(ul);
+    summaryBox.append(dyn);
+  }
+  if ((report.recommended_actions || []).length) {
+    const rec = el("div", "video-sub-list");
+    rec.append(el("strong", null, "建议优先排查步骤："));
+    const ol = el("ol");
+    report.recommended_actions.forEach((item) => ol.append(el("li", null, item)));
+    rec.append(ol);
+    summaryBox.append(rec);
+  }
+  renderOpticalFlowChart(report.optical_flow);
+
+  const tl = $("#video-timeline");
+  tl.replaceChildren();
+  (report.timeline || []).forEach((item, idx) => {
+    const card = el(
+      "button",
+      "video-frame-card" +
+        (item.has_fault || item.fault_count > 0 ? " has-fault" : "") +
+        (idx === state.activeVideoFrame ? " selected" : ""),
+    );
+    card.type = "button";
+    const thumb = el("img");
+    thumb.src = item.heatmap_url || item.evidence.image_url;
+    thumb.alt = `第 ${item.frame_index} 帧 ${item.timestamp_label}`;
+    const meta = el("div", "video-frame-meta");
+    const head = el("div", "video-frame-head");
+    head.append(
+      el("strong", null, `#${item.frame_index} · ${item.timestamp_label}`),
+      el(
+        "span",
+        "status " +
+          (item.evidence.safety_concern
+            ? "error"
+            : item.fault_count > 0 || (item.anomaly_score || 0) >= 0.5
+              ? "pending"
+              : "good"),
+        item.fault_count > 0
+          ? `${item.fault_count} 处 · 分 ${Number(item.anomaly_score || 0).toFixed(2)}`
+          : `异常分 ${Number(item.anomaly_score || 0).toFixed(2)}`,
+      ),
+    );
+    const labels = (item.detections || [])
+      .map((d) => d.label_zh || d.label)
+      .slice(0, 2)
+      .join(" / ");
+    meta.append(
+      head,
+      el("p", "small-note", labels || item.frame_summary || "未见明显可见故障"),
+    );
+    card.append(thumb, meta);
+    card.addEventListener("click", async () => {
+      state.activeVideoFrame = idx;
+      const vid = $("#uploaded-video");
+      if (vid && Number.isFinite(item.timestamp_sec) && vid.readyState >= 1) {
+        vid.currentTime = item.timestamp_sec;
+      }
+      await showResult(item.evidence, { skipRefresh: true });
+      renderVideoReport();
+      $("#drop-zone").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    tl.append(card);
+  });
+}
+async function runVideoAnalysis() {
+  if (state.busy || !state.videoFile) return;
+  const engine = selectedVisionEngine();
+  if (!engineReady(engine)) {
+    return toast("所选视觉识别引擎尚未就绪，请检查配置或切换引擎", true);
+  }
+  const sampleFrames = Number($("#video-sample-frames")?.value || 6);
+  try {
+    setBusy(
+      true,
+      `正在运行稠密光流振动分析 + PatchCore 热力图分析（${sampleFrames} 帧）`,
+      "自动计算光流运动频谱、抽取关键帧生成异常热力图并融合语义诊断",
+    );
+    const form = new FormData();
+    form.append("file", state.videoFile);
+    form.append("engine", engine);
+    form.append("device_id", state.deviceId || "RB-014");
+    const report = await api(
+      `/api/vision/video/analyze?sample_frames=${encodeURIComponent(sampleFrames)}&confidence=${encodeURIComponent($("#threshold").value)}`,
+      { method: "POST", body: form },
+    );
+    state.videoReport = report;
+    $("#video-meta").textContent =
+      `${report.duration_sec}s · ${report.sampled_frames} 帧 · 光流：${report.optical_flow?.vibration_level || "-"}`;
+    $("#video-meta").className =
+      "status " + (report.safety_concern ? "error" : report.has_fault ? "pending" : "good");
+    const firstFaultIdx = (report.timeline || []).findIndex(
+      (x) => x.fault_count > 0 || x.has_fault,
+    );
+    state.activeVideoFrame = firstFaultIdx >= 0 ? firstFaultIdx : 0;
+    renderVideoReport();
+    if (report.timeline && report.timeline[state.activeVideoFrame]) {
+      await showResult(report.timeline[state.activeVideoFrame].evidence);
+    } else {
+      await refresh();
+    }
+    toast(
+      `视频工业视觉分析完成：最高异常分 ${Number(report.max_anomaly_score || 0).toFixed(2)}，光流状态「${report.optical_flow?.vibration_level || "-"}」`,
+    );
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    setBusy(false);
+  }
+}
+$("#run-video-analyze")?.addEventListener("click", runVideoAnalysis);
 $("#load-demo").addEventListener("click", async () => {
   if (state.busy) return;
   try {
     closeCamera();
+    closeVideoMode(false);
     setBusy(true, "正在载入演示标注", "固定标注，不运行模型");
     await showResult(await jsonPost("/api/vision/demo", {}));
     state.file = null;
     state.capture = null;
     updateCameraControls();
-    toast("已载入固定演示框；这不是 YOLO 检测结果");
+    toast("已载入固定演示框；这不是模型检测结果");
   } catch (e) {
     toast(e.message, true);
   } finally {
@@ -1120,8 +1683,18 @@ $("#load-demo").addEventListener("click", async () => {
 });
 async function runDetection() {
   if (state.busy || state.cameraOpen) return;
+  if (state.videoFile) {
+    return runVideoAnalysis();
+  }
+  const engine = selectedVisionEngine();
   try {
-    setBusy(true);
+    setBusy(
+      true,
+      engine === "industrial_fusion"
+        ? "正在执行 PatchCore 热力图 + ORB/SSIM + VLM 融合检测"
+        : "正在执行本地 PatchCore + ORB/SSIM 异常热力图检测",
+      "正在提取深度特征、计算结构残差与异常热点分布，请稍候",
+    );
     let file = state.file;
     if (!file) {
       const response = await fetch("/api/demo/image");
@@ -1133,6 +1706,8 @@ async function runDetection() {
     const form = new FormData();
     form.append("file", file);
     form.append("synthetic", String(!state.file));
+    form.append("engine", engine);
+    form.append("device_id", state.deviceId || "RB-014");
     if (state.file && state.capture?.source === "camera") {
       form.append("capture_source", "camera");
       form.append("captured_at", state.capture.captured_at);
@@ -1144,16 +1719,15 @@ async function runDetection() {
       { method: "POST", body: form },
     );
     await showResult(detectionResult);
-    if (!state.file) {
-      $("#image-source").textContent = "合成示意图 · 已执行真实 YOLO";
-      $("#image-source").className = "status pending";
-    }
-    // 明确反馈结果数，避免 0 目标时用户误以为点击无效
     const count = detectionResult.detections.length;
+    const scoreTxt =
+      detectionResult.anomaly_score !== undefined
+        ? `（异常分 ${Number(detectionResult.anomaly_score).toFixed(2)}）`
+        : "";
     toast(
       count > 0
-        ? `本地 YOLO 检测完成：检出 ${count} 个目标`
-        : "本地 YOLO 检测完成：未检出目标（合成示意图上属正常，详见检测结果区）",
+        ? `工业异常检测完成${scoreTxt}：定位 ${count} 处疑似异常/故障区域`
+        : `工业异常检测完成${scoreTxt}：未发现显著偏离正常态的异常热点`,
     );
   } catch (e) {
     toast(e.message, true);
@@ -1774,7 +2348,7 @@ $("#toggle-draw-mode").addEventListener("change", (e) => {
   state.drawMode = e.target.checked;
   imageWrap.classList.toggle("draw-active", state.drawMode);
   if (state.drawMode && !state.result?.id) {
-    toast("请先点击“运行 YOLO 检测”或“体验演示标注”保存当前照片，再进行拖拽标框", true);
+    toast("请先点击“运行工业融合异常检测”或“体验演示标注”保存当前照片，再进行拖拽标框", true);
   }
   renderAnnotations();
 });
@@ -2414,11 +2988,120 @@ const camera = new CameraController($("#camera-video"), {
   },
 });
 
+function clearLiveOverlay() {
+  if ($("#camera-live-overlay")) $("#camera-live-overlay").replaceChildren();
+  if ($("#camera-live-banner")) {
+    $("#camera-live-banner").hidden = true;
+    $("#camera-live-banner").textContent = "";
+  }
+}
+
+function renderLiveOverlay(res) {
+  const overlay = $("#camera-live-overlay");
+  const banner = $("#camera-live-banner");
+  if (!overlay || !banner) return;
+  overlay.replaceChildren();
+  (res.detections || []).forEach((box) => {
+    const [x1, y1, x2, y2] = box.bbox;
+    const sevCls = severityClass(box.severity);
+    const mark = el("div", "detection-box" + (sevCls ? " " + sevCls : ""));
+    mark.style.left = x1 * 100 + "%";
+    mark.style.top = y1 * 100 + "%";
+    mark.style.width = (x2 - x1) * 100 + "%";
+    mark.style.height = (y2 - y1) * 100 + "%";
+    const displayLabel = box.label_zh || box.label;
+    mark.append(
+      el(
+        "span",
+        null,
+        (box.severity ? `[${box.severity}] ` : "") +
+          displayLabel +
+          (box.score !== null && box.score !== undefined
+            ? " " + Math.round(box.score * 100) + "%"
+            : ""),
+      ),
+    );
+    overlay.append(mark);
+  });
+  banner.hidden = false;
+  banner.className =
+    "camera-live-banner " +
+    (res.safety_concern ? "urgent" : res.has_fault ? "warn" : "ok");
+  banner.textContent =
+    (res.safety_concern ? "⚠ 紧急危险 · " : res.has_fault ? "⚠ 疑似机械故障 · " : "✓ 巡检正常 · ") +
+    `${res.summary} (${res.elapsed_ms} ms)`;
+}
+
+function stopLiveInspection() {
+  state.liveInspecting = false;
+  state.liveBusy = false;
+  if (state.liveTimer) {
+    clearTimeout(state.liveTimer);
+    state.liveTimer = null;
+  }
+  clearLiveOverlay();
+  updateCameraControls();
+}
+
+async function runLiveTick() {
+  if (!state.liveInspecting || !state.cameraOpen || camera.phase !== "ready") {
+    stopLiveInspection();
+    return;
+  }
+  if (state.liveBusy || state.capturing || state.busy) {
+    state.liveTimer = setTimeout(runLiveTick, 1000);
+    return;
+  }
+  state.liveBusy = true;
+  try {
+    const shot = await camera.capture();
+    if (!state.liveInspecting || !state.cameraOpen) return;
+    const engine = selectedVisionEngine();
+    const form = new FormData();
+    form.append("file", shot.file);
+    form.append("engine", engine);
+    form.append("device_id", state.deviceId || "RB-014");
+    const res = await api(
+      "/api/vision/live-frame?confidence=" +
+        encodeURIComponent($("#threshold").value),
+      { method: "POST", body: form },
+    );
+    if (!state.liveInspecting || !state.cameraOpen) return;
+    renderLiveOverlay(res);
+    $("#camera-message").textContent =
+      `实时机械故障巡检运行中 · ${res.summary}（可随时点击“拍照并检测”定格留证）`;
+  } catch (error) {
+    if (error.name !== "AbortError" && state.liveInspecting) {
+      $("#camera-message").textContent =
+        "实时巡检本次识别失败：" + (error.message || "网络异常") + "，稍后自动重试";
+    }
+  } finally {
+    state.liveBusy = false;
+    if (state.liveInspecting && state.cameraOpen && camera.phase === "ready") {
+      state.liveTimer = setTimeout(runLiveTick, 3500);
+    }
+  }
+}
+
+function startLiveInspection() {
+  const engine = selectedVisionEngine();
+  if (!engineReady(engine)) {
+    toast("当前视觉识别引擎未就绪，无法开启实时巡检", true);
+    return;
+  }
+  if (camera.phase !== "ready") return;
+  state.liveInspecting = true;
+  updateCameraControls();
+  $("#camera-message").textContent =
+    "已开启实时机械故障视频巡检（每 3.5 秒自动识别画面故障并叠加定位框）…";
+  runLiveTick();
+}
+
 function updateCameraControls() {
   const waiting = camera.phase === "requesting";
   const blocked = state.busy || state.capturing;
-  const automatic =
-    $("#camera-auto-detect").checked && state.data?.vision.ready;
+  const activeReady = engineReady(selectedVisionEngine());
+  const automatic = $("#camera-auto-detect").checked && activeReady;
   $("#open-camera").disabled = blocked || waiting;
   $("#open-camera-label").textContent = state.cameraOpen
     ? camera.phase === "error"
@@ -2434,26 +3117,45 @@ function updateCameraControls() {
     : automatic
       ? "拍照并检测"
       : "拍摄照片";
+  const liveBtn = $("#toggle-live-inspect");
+  if (liveBtn) {
+    liveBtn.disabled = camera.phase !== "ready" || blocked || !activeReady;
+    liveBtn.textContent = state.liveInspecting
+      ? "■ 停止实时巡检"
+      : "▶ 开启实时机械故障巡检";
+    liveBtn.classList.toggle("is-live", state.liveInspecting);
+  }
   $("#camera-device").disabled =
     !["ready", "error"].includes(camera.phase) ||
     blocked ||
     $("#camera-device").options.length < 2;
   $("#camera-auto-detect").disabled = blocked;
   $("#image-upload").disabled = blocked;
+  if ($("#video-upload")) $("#video-upload").disabled = blocked;
   $("#load-demo").disabled = blocked;
 }
 
 function closeCamera() {
+  stopLiveInspection();
   state.cameraOpen = false;
   camera.stop();
   $("#camera-panel").hidden = true;
   $("#image-source").hidden = false;
-  $("#drop-zone").hidden = false;
+  if (!state.videoFile) $("#drop-zone").hidden = false;
   $("#open-camera").setAttribute("aria-expanded", "false");
   if (state.data) renderModel();
   updateCameraControls();
   adjustImage();
 }
+
+$("#toggle-live-inspect")?.addEventListener("click", () => {
+  if (state.liveInspecting) {
+    stopLiveInspection();
+    $("#camera-message").textContent = "已停止实时巡检；可重新开启或点击拍照留证。";
+  } else {
+    startLiveInspection();
+  }
+});
 
 $("#open-camera").addEventListener("click", async () => {
   if (state.busy || state.capturing || camera.phase === "requesting") return;
@@ -2461,6 +3163,7 @@ $("#open-camera").addEventListener("click", async () => {
     $("#capture-photo").focus();
     return;
   }
+  closeVideoMode(false);
   state.cameraOpen = true;
   $("#camera-panel").hidden = false;
   $("#image-source").hidden = true;
@@ -2471,16 +3174,18 @@ $("#open-camera").addEventListener("click", async () => {
   );
 });
 $("#close-camera").addEventListener("click", closeCamera);
-$("#camera-device").addEventListener("change", () =>
-  camera.connect($("#camera-device").value),
-);
+$("#camera-device").addEventListener("change", () => {
+  stopLiveInspection();
+  camera.connect($("#camera-device").value);
+});
 $("#camera-auto-detect").addEventListener("change", updateCameraControls);
 $("#capture-photo").addEventListener("click", async () => {
   if (state.busy || state.capturing || camera.phase !== "ready") return;
+  stopLiveInspection();
   state.capturing = true;
   updateCameraControls();
   const automatic =
-    $("#camera-auto-detect").checked && state.data?.vision.ready;
+    $("#camera-auto-detect").checked && engineReady(selectedVisionEngine());
   try {
     const shot = await camera.capture();
     if (await useFile(shot.file, shot.capture)) {

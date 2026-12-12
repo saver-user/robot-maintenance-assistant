@@ -297,12 +297,34 @@ def run_workflow(context, plc_service, emit, image_loader):
         for image in context["images"]:
             payload = image["payload"]
             detections = payload.get("detections", [])
-            fixed = payload.get("mode") == "illustrative"
-            text = (
-                "固定演示框，未运行检测，不能作为现场故障证据。"
-                if fixed
-                else "本地 YOLO 通用目标检测；分数不是故障概率，空检测不代表设备正常。"
-            )
+            mode = payload.get("mode")
+            fixed = mode == "illustrative"
+            if fixed:
+                text = "固定演示框，未运行检测，不能作为现场故障证据。"
+            elif mode in {"industrial_fusion", "patchcore_ssim", "mechanical_vlm"}:
+                cap = payload.get("capture") or {}
+                ts_hint = (
+                    f"（视频时间点 {cap['timestamp_label']}）"
+                    if cap.get("source") == "video" and cap.get("timestamp_label")
+                    else ""
+                )
+                score_note = (
+                    f" PatchCore 异常分 {payload['anomaly_score']:.2f}"
+                    if payload.get("anomaly_score") is not None
+                    else ""
+                )
+                frame_note = (
+                    f" 画面摘要：{payload['frame_summary']}"
+                    if payload.get("frame_summary")
+                    else ""
+                )
+                text = (
+                    f"工业视觉异常检测{ts_hint}（PatchCore+ORB/SSIM+VLM）；结果须结合现场实测核对。"
+                    + score_note
+                    + frame_note
+                )
+            else:
+                text = "工业视觉异常检测；分数用于辅助定位，空检测不代表设备正常。"
             text += " 结果：" + json.dumps(detections[:30], ensure_ascii=False)
             manual_anns = payload.get("manual_annotations") or []
             if manual_anns:
@@ -322,7 +344,11 @@ def run_workflow(context, plc_service, emit, image_loader):
                     "id": "V-" + image["id"],
                     "record_id": image["id"],
                     "kind": "vision",
-                    "title": "演示标注" if fixed else "YOLO 影像证据",
+                    "title": (
+                        "演示标注"
+                        if fixed
+                        else "工业视觉异常证据"
+                    ),
                     "text": text,
                     "synthetic": bool(payload.get("synthetic")),
                     "quality": "reviewed" if image["confirmed"] else "unreviewed",
@@ -343,9 +369,10 @@ def run_workflow(context, plc_service, emit, image_loader):
         )
         query += " " + " ".join(row["text"][:200] for row in context["observations"][-5:])
         query += " " + " ".join(
-            d["label"]
+            d.get("label_zh") or d["label"]
             for image in context["images"]
-            if image["payload"].get("mode") == "yolo"
+            if image["payload"].get("mode")
+            in {"industrial_fusion", "patchcore_ssim", "mechanical_vlm", "yolo"}
             for d in image["payload"].get("detections", [])[:10]
         )
         query += " " + " ".join(
@@ -435,6 +462,22 @@ def run_workflow(context, plc_service, emit, image_loader):
                 for f in (appearance.get("data") or {}).get("findings", [])
             ):
                 blockers.append("工业外观初筛提示安全隐患，暂停修复并由工程师复核。")
+                break
+            if image["payload"].get("mode") in {
+                "industrial_fusion",
+                "patchcore_ssim",
+                "mechanical_vlm",
+            } and (
+                image["payload"].get("safety_concern")
+                or any(
+                    d.get("safety_concern") or d.get("severity") == "紧急"
+                    for d in (image["payload"].get("detections") or [])
+                )
+            ):
+                blockers.append(
+                    "工业视觉异常检测提示高危/紧急安全隐患（如烧蚀、冒烟、结构断裂或高分异常），"
+                    "暂停修复并由工程师现场核查。"
+                )
                 break
         return {
             "fusion": {

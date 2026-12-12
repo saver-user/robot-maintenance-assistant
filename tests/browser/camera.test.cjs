@@ -173,7 +173,7 @@ test("capture forwards JPEG, source and timestamp to detection, then releases th
       await route.fulfill({
         json: {
           id: "camera-contract-test",
-          mode: "yolo",
+          mode: "patchcore_ssim",
           synthetic: false,
           width: 1920,
           height: 1080,
@@ -200,7 +200,7 @@ test("capture forwards JPEG, source and timestamp to detection, then releases th
     await page.locator("#capture-photo").click();
     await page
       .locator("#image-source")
-      .filter({ hasText: "摄像头采集 · 真实 YOLO" })
+      .filter({ hasText: "摄像头采集 · PatchCore+ORB/SSIM" })
       .waitFor();
     assert.ok(requestBody.includes("image/jpeg"));
     assert.ok(requestBody.includes('name="capture_source"'));
