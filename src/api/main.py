@@ -19,14 +19,14 @@ app = FastAPI(
         "robot-maintenance-assistant · RAG + LangGraph Agent + "
         "Structured Output + Evaluation"
     ),
-    version="0.1.0",
+    version="0.8.0",
 )
 
 
 @app.get("/api/health")
 def health() -> dict:
     """健康检查。"""
-    return {"status": "ok", "service": "robot-maintenance-assistant"}
+    return {"status": "ok", "service": "robot-maintenance-assistant", "version": "0.8.0"}
 
 
 @app.post("/api/diagnose")

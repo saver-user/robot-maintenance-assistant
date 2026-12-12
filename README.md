@@ -1,187 +1,169 @@
-> **v0.7 企业试点候选版**：在 v0.6 安全能力（实名登录、四角色权限、双人审批、哈希链审计、离线备份恢复）之上，新增四个业务域——设备台账与工单生命周期（含 LOTO 安全门）、知识案例审核发布、TPM 预防性维护与备件库存、工业视觉缺陷标注与 YOLO 导出。工作台 API 从 30 增至 61 个，全量 Python 测试 128 项通过。部署步骤与边界见 [企业试点部署与验收](docs/企业试点部署与验收.md)。**当前尚未完成企业实机及现场验收**：设备与知识为合成示例，通用 YOLO 权重不含工业缺陷类别。开源许可 AGPL-3.0-only，权重和现场数据不随源码发布。
+> **v0.8.0 开源迭代版** · **简体中文** · [English](README_EN.md) · [更新日志 CHANGELOG](CHANGELOG.md)
+>
+> 在 v0.7 企业试点底座（实名鉴权、四角色 RBAC、双人审批、哈希链审计、LOTO 工单、知识审核、TPM/备件、YOLO 标注导出）之上，v0.8.0 新增三大核心升级：**标准 MCP Server**（`python main.py mcp`）、**工业视觉异常检测引擎**（PatchCore + ORB/SSIM 基线热力图 + Farneback 光流 + 视频/VLM 机械故障分析）与 **人脸识别写操作权限门禁**，同时优化工业 RAG 检索（离线 **MRR@5 0.7939 → 0.9430**）。全量 **141 项 Python 测试 + 20 项 Playwright 浏览器 E2E 测试** 离线全绿。
+>
+> **边界声明**：当前仍为离线可演示/企业试点候选版，设备台账与知识库均为脱敏合成示例，PLC 为软件仿真孪生体（无实机写入），尚未完成企业实机验收。开源许可 `AGPL-3.0-only`，模型权重与现场数据不随源码发布。
 
 # 工业机器人维修诊断助手（robot-maintenance-assistant）
 
-> 毕业设计 + 求职作品集双用途 · RAG + LangGraph Agent + 结构化输出 + LLM-as-Judge 评测闭环
-> 技术定位：可演示、可评测、可溯源的单机维修辅助 MVP；企业试点能力分阶段建设
-
-
-## v0.5 统一多模态智能体：影像、PLC、现场观察与资料
-
-运行项目根目录下的 **启动维修工作台.cmd**，或执行：
-
-```bat
-.venv\Scripts\python.exe main.py workbench
-```
-
-浏览器打开 **http://127.0.0.1:8765**。基础页面、现场记录和交接不依赖模型密钥。
-
-- 默认进入“统一智能体”：一份现场任务关联摄像头 / 上传图像、PLC 仿真采样、人工观察和知识片段，由同一个 LangGraph 流程生成带引用的报告。
-- 可见的工具执行进度、证据冲突与缺失信息、人工确认修复、回读验证、备份恢复、报告历史、工单关联与 JSON 导出。
-- 默认本地融合；可明确开启文本模型增强，原图需要单独勾选并配置支持图像的模型。失败时保留本地结果。
-- 八个页面：统一智能体、工作概览、视觉取证、PLC 智能体、排障工作台、设备档案、工单交接、知识资料。
-- PLC 软件仿真：八种情景、工具诊断轨迹、两类配置修复、回读验证、失败自动恢复、人工回滚、工单关联与 JSON 导出。打开 http://127.0.0.1:8765/#plc 体验；无需模型密钥，无实机连接。
-- 摄像头采集：实时预览、设备切换、拍照/重拍，可拍照后自动检测；释放镜头并保存拍摄时间和设备名称。
-- YOLO11n 本地 CPU 推理：拍照或上传图片、调整阈值、显示真实检测框和耗时。
-- 人工确认后的影像、观察记录与交接内容保存在 SQLite；支持导出 JSON 交接包。
-- 固定演示标注明确展示来源，不调用 YOLO，不显示虚构的检测分数。
-- 当前是单机开发版：设备和知识为合成示例；通用权重没有机器人缺陷类别，OCR、专用缺陷训练、多用户权限及企业系统对接尚未实现。
-
-统一流程、模型配置和演示步骤见 [统一多模态智能体说明](docs/统一多模态智能体-实现与体验.md)。
-
-详细安装与体验流程见 [工作台使用说明](docs/工作台使用说明.md)；PLC 演示、实现边界和企业接入路线见 [PLC 智能体说明](docs/PLC智能体-仿真使用与企业接入.md)。
-
-## v3 产品与企业试点方向
-
-规划与分阶段落地见 [v3 产品与企业试点方案](docs/PRD-v3-工业机器人维修工作台与企业试点方案.md)。其中多阶段能力已在 v0.7 实现：设备台账与工单生命周期（`src/workbench/factory.py`）、知识案例审核发布（`knowledge.py`）、TPM 与备件（`operations.py`）、工业视觉标注（`vision.py`）。仍属规划/待现场验证的部分：真实 PLC 协议接入、授权厂家手册、专用工业缺陷模型训练指标、多租户隔离与企业现场签字验收。
-
-## 一、项目架构
-
-```
-故障现象输入
-    │
-    ▼
-LangGraph 诊断图（状态机）
-    1) gather_evidence  多工具取证（故障码 / 手册 / 历史工单）
-    2) diagnose         LLM 结构化诊断（Pydantic 契约 + 强制引用溯源）
-    3) 置信度路由       ├─ 高置信 → finalize 定稿
-                        └─ 低置信 → human_handoff 转人工
-    │
-    ├─ 工具层：search_manual / query_fault_code / query_work_orders / query_spare_parts
-    ├─ 检索层：Chroma 向量检索 + BM25 → RRF 融合重排（向量不可用时自动降级 BM25）
-    └─ 输出契约：故障类型 / 原因 / 置信度 / 维修步骤 / 备件建议 / 引用证据 / 转人工标记
-```
-
-> 入库与检索共用 `load_knowledge_corpus()`，保证 BM25 与向量语料的切分粒度和 `doc_type`
-> 元数据一致；备件建议在 `diagnose` 拿到故障类型后按历史工单统计补充。
-
-**核心差异化**：不是聊天机器人，是"效果被评测证明过"的系统——
-引用溯源（每条结论可回查原文）、低置信自动转人工、评测集回归对比。
-
-### 界面与交互（v0.2 体验升级）
-
-- **诊断单式结果**：单号 / 时间 / 耗时 / 置信度环 / 故障类型标签 / 原因排序 / 步骤时间线
-- **可溯源证据**：每条结论配来源文档与页码，展开即可核对原文
-- **过程可见**：诊断流水线状态实时提示，完成显示真实耗时与工具调用次数
-- **异常可读**：401 / 超时 / 网络 / 限流分别给出可执行提示，不抛堆栈
-- **闭环可复盘**：诊断历史回看、结果反馈落盘（关联模型与阈值版本）、诊断单可导出 Markdown
-- **零依赖演示模式**：未配置 Key 时点「查看演示诊断」即可完整走通全流程，答辩断网也不怕
-- **响应式**：窄屏自动压缩栅格与字号，平板/手机可读
-
-## 二、项目技术栈与依赖约束
-
-| 层 | 技术 | 版本约束 |
-|---|---|---|
-| Agent 编排 | LangGraph | >=1.2.24 |
-| LLM 框架 | LangChain / langchain-core | >=1.0 / >=1.8 |
-| 模型网关 | langchain-openai（OpenAI 兼容协议，DeepSeek/Qwen/智谱可切换） | >=1.0 |
-| 向量检索 | langchain-chroma + rank-bm25（混合检索 RRF 融合）+ 工业标识符分词 + 引用校验/证据门 | — |
-| Web 服务 | FastAPI + uvicorn | >=0.115 |
-| 演示界面 | Streamlit | >=1.40 |
-| 数据契约 | Pydantic v2 + pydantic-settings | >=2.9 |
-| 评测 | 自建 LLM-as-Judge（结构化评审） | — |
-| 工程化 | pytest / ruff / loguru / Docker + Compose | — |
-
-> 说明：Python 要求 **3.11+**（langchain-core 1.8 要求），本项目 venv 为 **Python 3.12.10**。
-
-## 三、目录结构
-
-```
-robot-maintenance-assistant/
-├── src/
-│   ├── config.py / schemas.py / feedback.py / demo.py
-│   ├── llm/client.py          # 统一模型网关（DeepSeek/Claude/OpenAI 兼容）
-│   ├── rag/                   # 入库/向量库/混合检索（BM25 兜底）
-│   ├── agent/                 # LangGraph 诊断图 + 工具层 + multimodal/
-│   ├── workbench/             # 工作台：app/agent/plc/security + factory/knowledge/operations/vision（v0.7）
-│   ├── evals/                 # 评测集管理 + LLM-as-Judge
-│   └── api/main.py            # FastAPI 诊断服务
-├── ui/app.py                  # Streamlit 诊断界面（v0.2 体验版）
-├── frontend/                  # 工作台前端（HTML/CSS/JS，约 5000 行）
-├── scripts/                   # 一键入库 / 评测 / 视觉数据准备
-├── data/                      # knowledge/（脱敏样例）· models/（YOLO11n）· workbench/（SQLite）
-├── evals/                     # eval_set.json（30 条）+ reports/（5 份评测报告，含 v1→v2 对比）
-├── docs/                      # PRD v2/v3/v3.1 + 工作台/PLC/多模态/技术说明
-├── tests/                     # 128 项 Python 测试 + browser/（浏览器测试）
-├── main.py                    # 统一入口：默认 workbench，另有 ui/api/ingest/eval/check
-├── 启动维修工作台.cmd          # Windows 双击启动
-└── .venv/                     # Python 3.12 虚拟环境（已就绪）
-```
-
-## 四、快速开始
-
-### 1. 在 PyCharm 中打开（推荐）
-
-1. PyCharm → **File → Open** → 选择本文件夹 `C:\Users\Windows\Desktop\robot-maintenance-assistant`
-2. PyCharm 检测到 `.venv` 后会提示使用项目解释器；如未提示：
-   **Settings → Project → Python Interpreter → Add Interpreter → Existing →** 选择
-   `.venv\Scripts\python.exe`
-3. 右键 `main.py` → Run，默认打开统一多模态工作台（或见下方命令）
-
-### 2. 按需配置模型
-
-本地融合、PLC 仿真、工作台和 BM25 检索无需模型密钥。已有 `.env` 时直接编辑；首次配置时才复制 `.env.example`，避免覆盖现有密钥。
-
-- 文本增强：填写 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`。
-- 向量检索：独立填写 Embedding 的地址、模型、密钥，再执行入库；未配置或检索失败时使用 BM25。
-- 原图理解：独立填写视觉模型配置，并在页面明确开启发送原图；本地 YOLO 不需要模型网关密钥。
-- `python main.py check` 只检查配置存在性与本地依赖，不验证网关连通性，不输出密钥。
-
-### 3. 常用命令
-
-**统一入口 `main.py`（推荐，PyCharm 里右键 Run 即可）**
-
-```bash
-python main.py          # 统一多模态工作台 http://127.0.0.1:8765（默认）
-python main.py ui       # Streamlit 文本诊断/演示 http://127.0.0.1:8501
-python main.py check    # 离线自检（Python/依赖/独立模型能力/数据/索引）
-python main.py api      # 启动 FastAPI 服务 http://127.0.0.1:8000/docs
-python main.py ingest   # 向量入库（仅启用 Embedding 时需要；BM25 无需入库）
-python main.py eval     # 跑评测集并生成报告
-```
-
-**分模块命令（等价）**
-
-```bash
-.venv\Scripts\activate
-
-python scripts/ingest.py                        # 一键入库
-python -m streamlit run ui/app.py               # 演示界面
-python -m uvicorn src.api.main:app --reload     # API 服务
-python scripts/run_eval.py                      # 评测
-python -m pytest                                # 后端冒烟与回归测试（离线可跑）
-```
-
-## 五、当前完成状态（2026-11-28 核实）
-
-当前为可交互演示的增强 MVP，尚未完成原始 PRD 的全部验收，也未达到企业现场交付条件。详见 [进度检查](docs/项目完成进度检查-2026-11-28.md) 和 [启动与部署修复记录](docs/启动与部署修复-2026-11-28.md)。
-
-| 能力 | 已有结果 | 验收边界 |
-|---|---|---|
-| 统一多模态工作台 | 影像、PLC、观察、知识汇合；历史、交接与导出 | 依赖样例设备和资料，缺少现场根因验证 |
-| 摄像头与 YOLO | 浏览器采集、真实 YOLO11n 本地推理 | 自动测试用模拟摄像头；通用权重未训练工业缺陷 |
-| PLC 诊断与修复 | 8 类软件仿真场景；两类配置修复、回读、回滚 | 无实机通信、梯形图诊断或程序修复 |
-| 文本诊断与检索 | LangGraph、结构化输出、BM25；可选向量检索 | 文本与 Embedding 配置已解耦；本轮未调用外部模型 |
-| 启动与部署 | 默认统一工作台；可配置地址/端口；容器配置已修正 | 完整镜像构建、容器健康、真实 YOLO、仿真修复及重建持久化均已验证；隔离实例运行于 18765 |
-| 自动评测 | 30 条样例；平均分 0.7933 → 0.8267 → **0.9650** | 最新通过率 **27/30（90%）**、零硬失败；综合分不等于诊断准确率 |
-| 检索与引用质量 | 混合检索 + 引用校验 + 证据门；离线 recall@5=0.667 / MRR=0.794 | CI 含检索退化门禁；越界引用自动剥离 |
-| 毕设与求职材料 | 论文提纲、演示脚本、简历草稿 | 正文、视频及部分材料口径仍需完善 |
-| 企业试点 | 已有规划 | 鉴权、审批、正式知识管理、现场只读接口及工程师验收待做 |
-
-**本轮验证**（2026-12-06 复验）：106 项 Python 测试通过；Ruff 全量通过；离线检索指标 recall@5=0.667 / MRR=0.794；30 条评测平均分 **0.9650**、通过率 **90%**、零硬失败（报告 `eval-20261206-200042.json`）。测试通过不代表工业缺陷识别精度或实机验证。
-
-**启动**：`python main.py` 或双击 `启动维修工作台.cmd`，打开 http://127.0.0.1:8765。
-
-容器验收结果与当前隔离实例的使用方法见 [容器部署验收](docs/容器部署验收-2026-11-28.md)。容器版可访问 http://127.0.0.1:18765/#agent。
-
-**容器命令**：`docker compose up --build -d`；本机未安装 Compose 插件时使用 `docker-compose up --build -d`。首次构建会下载 Python、CPU 推理依赖；YOLO 权重放在 `data/models` 并以只读目录挂载。默认只映射本机 8765 端口。
-
-## 六、合规声明
-
-- 知识库数据均为**自造脱敏演示数据**，不指向任何品牌，不使用未授权企业数据。
-- 系统输出仅为辅助建议，不替代现场专业维修判断。
-- 密钥仅从 `.env` 注入，`.gitignore` 已排除，绝不入库。
+> 工业循证 RAG + LangGraph 智能体 + 多模态维修工作台 + 工业视觉异常检测 + 标准 MCP Server + LLM-as-Judge 评测闭环
 
 ---
 
-*项目文档：`docs/PRD-工业机器人维修诊断助手.md`（15 段完整 PRD）*
+## 一、核心能力全景（v0.8.0）
+
+| 能力域 | 核心实现 | 离线可用 |
+|---|---|---|
+| **标准 MCP Server**（v0.8 新增） | `python main.py mcp`（JSON-RPC 2.0 stdio，7 个只读/仿真诊断工具 + 3 类资源 + 2 套提示词），支持 Claude Desktop / Cursor / Antigravity 直接接入 | 是 |
+| **工业视觉异常检测**（v0.8 新增） | `src/workbench/industrial_anomaly.py` + `vision.py`：PatchCore（缓存 ResNet18 / 离线 OpenCV 多尺度纹理降级）+ ORB/SSIM 基线对齐与异常热力图 + Farneback 光流 + 实时帧/视频关键帧分析 + 可选 VLM 结构化机械缺陷识别 + YOLO 标注与数据集导出 | 是（VLM 可选） |
+| **人脸识别写权限门禁**（v0.8 新增） | `src/workbench/face_auth.py` + `frontend/face-auth.js`：OpenCV 清晰度/人脸预检 + VLM/离线身份核验、定时通行会话、一键锁定与独立刷脸审计日志 | 是 |
+| **统一多模态工作台** | `src/agent/multimodal/workflow.py` + `frontend/`（74 个 API 路径 / 84 个接口操作）：影像取证 + 8 情景 PLC 仿真 + 现场观察 + RAG 知识融合、证据冲突拦截、人工确认修复、回读验证与回滚 | 是 |
+| **工业循证 RAG + LangGraph** | 工业标识符分词（3× 加权故障码/工单/轴号）+ RRF 精确故障码提升 + P0-1 引用校验（越界剥离）+ P0-2 证据门（无证据强制转人工） | 是（BM25 兜底） |
+| **企业治理与业务域** | 四角色 RBAC、双人审批、哈希链审计、离线备份恢复、设备台账与 LOTO 工单生命周期、知识案例审核发布、TPM 预防性维护与备件库存 | 是 |
+
+详细专题文档：
+- [企业试点部署与验收](docs/企业试点部署与验收.md)
+- [统一多模态智能体实现与体验](docs/统一多模态智能体-实现与体验.md)
+- [工作台使用说明](docs/工作台使用说明.md)
+- [PLC 智能体仿真使用与企业接入](docs/PLC智能体-仿真使用与企业接入.md)
+- [GitHub 同类项目对标与改进路线](docs/GitHub同类项目对标与改进路线.md)
+
+---
+
+## 二、快速开始
+
+> Python 要求 **3.11+**（`langchain-core >= 1.8` 要求），本地研发环境基于 **Python 3.12** 验证。
+
+### 1. 本地源码启动（零密钥即可体验全量离线功能）
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate   |   Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+
+python main.py check      # 离线环境与模型能力自检
+python main.py workbench  # 启动统一多模态工作台 -> http://127.0.0.1:8765
+```
+
+Windows 用户也可直接双击根目录的 `启动维修工作台.cmd`。
+
+### 2. 统一入口 `main.py` 全部模式
+
+```bash
+python main.py              # 默认：统一多模态工作台 http://127.0.0.1:8765
+python main.py workbench    # 同上，支持 --host 0.0.0.0 --port 8765
+python main.py mcp          # 标准 stdio MCP Server（供外部 AI 客户端接入）
+python main.py api          # FastAPI 文本诊断服务 http://127.0.0.1:8000/docs
+python main.py ui           # Streamlit 文本诊断与零依赖演示界面 http://127.0.0.1:8501
+python main.py check        # 离线自检（Python/依赖/独立模型能力/数据/索引）
+python main.py ingest       # 向量入库（仅配置 Embedding 时需要；BM25 无需入库）
+python main.py eval         # 运行 30 例 LLM-as-Judge 评测并输出报告
+```
+
+### 3. 作为标准 MCP Server 接入外部 AI 客户端
+
+在 Claude Desktop、Cursor、Antigravity 或 VS Code 的 MCP 配置中加入：
+
+```json
+{
+  "mcpServers": {
+    "robot-maintenance-assistant": {
+      "command": "C:/Users/Windows/Desktop/robot-maintenance-assistant/.venv/Scripts/python.exe",
+      "args": ["C:/Users/Windows/Desktop/robot-maintenance-assistant/main.py", "mcp"]
+    }
+  }
+}
+```
+
+暴露能力（全部为只读或仿真模式，不向真实物理设备写入）：
+- **7 个工具**：`lookup_fault_code`、`search_maintenance_manual`、`query_work_orders`、`diagnose_robot_fault`（默认离线证据门控初诊，`use_llm=true` 且已配置密钥时自动升级为完整 LangGraph 诊断）、`inspect_plc_scenario`、`list_workbench_records`、`check_system_health`
+- **3 类资源**：`maintenance://knowledge/fault-codes`、`maintenance://plc/scenarios`、`maintenance://system/capabilities`
+- **2 套提示词**：`robot_fault_triage`（循证故障分诊）、`shift_handover_brief`（LOTO 班次交接摘要）
+
+### 4. 按需配置外部模型（`.env`）
+
+本地融合、PLC 仿真、PatchCore/ORB-SSIM 异常检测、工作台与 BM25 检索无需任何 API Key。需要在线模型增强时，复制 `.env.example` 为 `.env` 后按需填写：
+
+- **文本诊断增强**：`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`（OpenAI 兼容协议，支持 DeepSeek / Qwen / 智谱 / Claude 中转）
+- **向量混合检索**：独立配置 `EMBEDDING_*` 后运行 `python main.py ingest`；未配置或失败时自动降级 BM25
+- **原图 / VLM 理解**：独立配置 `VISION_*`，并在页面显式勾选后才发送原图
+
+### 5. Docker 一键部署
+
+```bash
+docker compose up --build -d
+# 访问 http://127.0.0.1:8765（默认仅绑定本机回环地址）
+```
+
+---
+
+## 三、系统架构与目录结构
+
+```text
+故障现象 / 摄像头与视频 / PLC 仿真 / 外部 MCP 客户端
+    │
+    ├──► 统一多模态工作台（src/workbench/ + frontend/）
+    │      ├─ 多模态 LangGraph 融合（src/agent/multimodal/workflow.py）
+    │      ├─ 工业视觉异常检测（industrial_anomaly.py + vision.py）
+    │      ├─ PLC 软件孪生 8 情景诊断与可回滚修复（plc.py）
+    │      ├─ 企业治理与业务域（security.py / face_auth.py / factory.py / knowledge.py / operations.py）
+    │
+    ├──► 文本诊断图（src/agent/graph.py）
+    │      gather_evidence（故障码/手册/工单）→ diagnose（结构化契约 + 引用校验 + 证据门）
+    │          ├─ 高置信 → finalize 定稿 + 备件建议
+    │          └─ 低置信/无证据 → human_handoff 转人工
+    │
+    └──► 标准 MCP Server（src/mcp/server.py，stdio JSON-RPC 2.0）
+```
+
+```text
+robot-maintenance-assistant/
+├── main.py                      # 统一入口：workbench / mcp / api / ui / check / ingest / eval
+├── src/
+│   ├── config.py / schemas.py / feedback.py / demo.py
+│   ├── llm/client.py            # OpenAI 兼容模型网关
+│   ├── rag/                     # 混合检索（工业标识符分词 + RRF）+ 引用校验 + 证据门
+│   ├── agent/                   # LangGraph 诊断图 + 工具层 + multimodal/
+│   ├── mcp/server.py            # 标准 MCP stdio Server（v0.8 新增）
+│   ├── workbench/               # 工作台后端：app / agent / plc / security / face_auth /
+│   │                            #   factory / knowledge / operations / vision / industrial_anomaly
+│   ├── evals/                   # 30 例评测集管理 + LLM-as-Judge
+│   └── api/main.py              # FastAPI 文本诊断接口
+├── frontend/                    # 工作台前端（SPA + 摄像头 + 视觉热力图 + 人脸门禁）
+├── ui/app.py                    # Streamlit 文本诊断与零依赖演示界面
+├── scripts/                     # 入库 / 评测 / 离线检索指标门禁 / 备份恢复 / YOLO 训练
+├── data/                        # knowledge/（脱敏样例）· models/ · workbench/（SQLite）
+├── evals/                       # eval_set.json（30 条）+ reports/（本地生成）
+├── tests/                       # 141 项 Python 自动化测试 + 20 项 Playwright 浏览器 E2E 测试
+└── docs/                        # PRD、架构设计、企业试点与验收文档
+```
+
+---
+
+## 四、实测验收基线（2026-12-12 核实）
+
+| 验证维度 | 最新实测结果 | 说明与口径 |
+|---|---|---|
+| Python 自动化测试（`pytest`） | **141 项全绿** | 离线 CI 环境（空 API Key + `PATCHCORE_OFFLINE=1`） |
+| 浏览器 E2E 测试（Playwright） | **20 项全绿** | 覆盖统一工作台、摄像头释放、PLC 修复回滚、RBAC 鉴权 |
+| 静态代码规范（`ruff check`） | **0 告警** | 覆盖 `src/`、`scripts/`、`tests/`、`main.py` |
+| 离线检索质量（`retrieval_metrics.py`） | **MRR@5 = 0.9430**（原 0.7939，+18.8%）；**可检索子集 recall@5 = 0.9091**（22/30） | 全集含 8 条追问/拒答类样本，原口径 `recall@5 = 0.6667`，CI 含退化门禁 |
+| LLM-as-Judge 30 例评测 | 平均分 **0.9650**、通过率 **27/30（90%）**、零硬失败 | 在线模型评测报告 `eval-20261206-200042.json` |
+| 工作台 API 规模 | **74 个路径 / 84 个操作** | 覆盖多模态、视觉异常检测、人脸门禁、PLC、台账、工单、知识、TPM |
+
+### 本地复现全量检查
+
+```bash
+python -m ruff check src scripts tests main.py
+python -m pytest
+python scripts/retrieval_metrics.py
+node --test tests/browser/*.test.cjs
+```
+
+---
+
+## 五、合规与安全声明
+
+- 知识库、设备台账与工单数据均为**自造脱敏演示数据**，不指向任何厂商，不使用未授权企业资料。
+- 所有诊断、视觉异常检测与 PLC 仿真结果均为**辅助决策建议**，不替代现场工程师专业判断与 LOTO 安全规程。
+- 密钥仅通过 `.env` 或环境变量注入，`.gitignore` 已排除，绝不入库；离线环境默认不主动联网下载 ResNet18 权重（需联网下载时可显式设置 `PATCHCORE_ALLOW_DOWNLOAD=1`）。

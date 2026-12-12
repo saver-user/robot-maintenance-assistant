@@ -12,12 +12,13 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt pytest ruff
-      - run: ruff check src scripts tests
+      - run: ruff check src scripts tests main.py
       - run: pytest -o addopts= --tb=short
         env:
           LLM_API_KEY: ''
           EMBEDDING_API_KEY: ''
           VISION_API_KEY: ''
+          PATCHCORE_OFFLINE: '1'
       - name: 离线检索指标（recall@5 / MRR，含退化门禁）
         run: python scripts/retrieval_metrics.py
         env:
@@ -45,3 +46,4 @@ jobs:
           LLM_API_KEY: ''
           EMBEDDING_API_KEY: ''
           VISION_API_KEY: ''
+          PATCHCORE_OFFLINE: '1'
