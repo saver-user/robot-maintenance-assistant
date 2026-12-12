@@ -5,6 +5,7 @@
     python main.py workbench # 同上，本地融合无需模型密钥
     python main.py ui        # Streamlit 文本诊断/样例演示 http://127.0.0.1:8501
     python main.py api       # 文本诊断 API http://127.0.0.1:8000/docs
+    python main.py mcp       # 标准 MCP Server（stdio JSON-RPC 2.0，供外部 AI 客户端接入）
     python main.py check     # 离线环境与能力检查，不调用模型
     python main.py ingest    # 向量入库（需要 Embedding 配置）
     python main.py eval      # 调用已配置模型评测
@@ -123,6 +124,12 @@ def run_eval() -> None:
         sys.exit(result.returncode)
 
 
+def run_mcp() -> None:
+    from src.mcp.server import serve_stdio
+
+    serve_stdio()
+
+
 def server_port(value: str) -> int:
     try:
         port = int(value)
@@ -141,8 +148,8 @@ def main() -> None:
     )
     parser.add_argument(
         "action", nargs="?", default="workbench",
-        choices=["ui", "api", "ingest", "eval", "check", "workbench"],
-        help="默认 workbench；ui 为 Streamlit 文本诊断演示",
+        choices=["ui", "api", "ingest", "eval", "check", "workbench", "mcp"],
+        help="默认 workbench；mcp 为标准 stdio MCP 服务；ui 为 Streamlit 演示",
     )
     parser.add_argument("--host", default=os.environ.get("WORKBENCH_HOST") or "127.0.0.1",
                         help="监听地址；本机默认 127.0.0.1，容器使用 0.0.0.0")
@@ -171,6 +178,8 @@ def main() -> None:
         run_ingest()
     elif args.action == "eval":
         run_eval()
+    elif args.action == "mcp":
+        run_mcp()
 
 
 if __name__ == "__main__":

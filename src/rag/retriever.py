@@ -17,18 +17,40 @@ from rank_bm25 import BM25Okapi
 from src.config import embedding_ready, settings
 from src.rag.vector_store import get_vector_store
 
-# 工业标识符：故障码 E1003、工单 WO-2026-001、轴号 1号轴 等
-# 作为整体 token 参与 BM25，避免被单字切分后失去精确匹配能力
-_IDENTIFIER_PATTERN = re.compile(r"[A-Za-z]+[-_]?\d+(?:[-_]\d+)*|\d+号轴")
+# 工业标识符：故障码 E1001/W201、工单 WO-2026-001、资产 RB-014、轴号 1号轴/J1 等
+# 归一化大写并加权参与 BM25，避免被单字切分后失去精确匹配能力
+_IDENTIFIER_PATTERN = re.compile(
+    r"[A-Za-z]+[-_]?\d+(?:[-_]\d+)*|\d+号(?:轴|关节)|[Jj][1-6]\b"
+)
+_FAULT_CODE_PATTERN = re.compile(r"\b[EeWw]\d{3,4}\b")
+_CLEAN_TOKEN_PATTERN = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
+_ZH_STOP_CHARS = frozenset("的了是在和与或时中不有也都但就很会要这那个为对把被给让从到上下")
 _GENERIC_MODELS = {"", "*", "generic-six-axis", "all"}
 
 
 def _tokenize_zh(text: str) -> list[str]:
-    """轻量分词：中文单字 + 2-gram + 工业标识符整体 token。"""
-    chars = [c for c in text if not c.isspace()]
-    bigrams = [text[i : i + 2] for i in range(len(text) - 1)]
-    identifiers = _IDENTIFIER_PATTERN.findall(text)
-    return chars + bigrams + identifiers
+    """工业领域轻量分词：去标点噪声 + 过滤虚词单字 + 连续中文/词组 2-gram + 加权工业标识符。"""
+    if not text:
+        return []
+    tokens: list[str] = []
+    for seg in _CLEAN_TOKEN_PATTERN.findall(text):
+        seg_lower = seg.lower()
+        # 中文单字（过滤高频虚词，保留实义字）
+        for ch in seg_lower:
+            if "\u4e00" <= ch <= "\u9fff" and ch not in _ZH_STOP_CHARS:
+                tokens.append(ch)
+        # 段内连续 2-gram（不跨标点拼接）
+        if len(seg_lower) >= 2:
+            for i in range(len(seg_lower) - 1):
+                tokens.append(seg_lower[i : i + 2])
+        # 完整英文/数字词（如 robotready / modbus / plc）
+        if seg_lower.isascii() and len(seg_lower) >= 2:
+            tokens.append(seg_lower)
+    # 工业标识符归一化大写并加权（3x），强化故障码与轴号精确召回
+    for ident in _IDENTIFIER_PATTERN.findall(text):
+        norm = ident.upper()
+        tokens.extend((norm, norm, norm))
+    return tokens
 
 
 def _doc_key(doc: Document) -> str:
@@ -135,6 +157,16 @@ class HybridRetriever:
                 key = _doc_key(doc)
                 doc_map.setdefault(key, doc)
                 rrf[key] = rrf.get(key, 0.0) + 1.0 / (60 + rank + 1)
+
+        # 精确故障码命中加权：当查询明确提到标准故障码（如 E1001）时，
+        # 优先提升权威故障码对照表条目，确保首条即给出完整根因与处置基线
+        query_codes = {c.upper() for c in _FAULT_CODE_PATTERN.findall(query)}
+        if query_codes:
+            for key, doc in doc_map.items():
+                doc_codes = {c.upper() for c in _FAULT_CODE_PATTERN.findall(doc.page_content)}
+                if query_codes & doc_codes:
+                    bonus = 0.03 if doc.metadata.get("doc_type") == "fault_code" else 0.01
+                    rrf[key] = rrf.get(key, 0.0) + bonus
 
         fused = sorted(rrf.items(), key=lambda x: x[1], reverse=True)
         return [doc_map[key] for key, _ in fused[:k]]
