@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 from pydantic import AwareDatetime, BaseModel, Field
 
-from src.config import model_capabilities, vision_ready
+from src import config as app_config
 from src.workbench.agent import AgentService, build_agent_router
 from src.workbench.face_auth import ensure_face_tables, install_face_auth
 from src.workbench.factory import (
@@ -142,7 +142,7 @@ def order_exists(db, order_id, *, allow_closed: bool = True):
 
 def model_status():
     st = backbone_status()
-    vlm_ok = vision_ready()
+    vlm_ok = app_config.vision_ready()
     db = connection()
     try:
         baseline_count = db.execute("SELECT COUNT(*) FROM vision_baselines").fetchone()[0]
@@ -223,7 +223,7 @@ def bootstrap():
         "dashboard": dashboard,
         "vision": model_status(),
         # 纯布尔能力位，不暴露密钥/网关地址；供前端在点击前提示模型状态
-        "capabilities": model_capabilities(),
+        "capabilities": app_config.model_capabilities(),
         "synthetic": all(d.get("synthetic") for d in devices),
     }
 
@@ -410,7 +410,7 @@ def detect(
 
     vlm_res = None
     if engine in {"industrial_fusion", "mechanical_vlm"}:
-        if vision_ready():
+        if app_config.vision_ready():
             try:
                 vlm_res = detect_mechanical_faults_vlm(image, confidence)
             except HTTPException:
