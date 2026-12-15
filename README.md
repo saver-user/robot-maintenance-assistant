@@ -6,7 +6,27 @@
 
 # 工业机器人维修诊断助手（robot-maintenance-assistant）
 
+[![CI](https://github.com/saver-user/robot-maintenance-assistant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/saver-user/robot-maintenance-assistant/actions/workflows/ci.yml)
+![Pytest](https://img.shields.io/badge/pytest-141%20passed-2ea44f)
+![Playwright E2E](https://img.shields.io/badge/Playwright%20E2E-20%20passed-2ea44f)
+![RAG MRR@5](https://img.shields.io/badge/RAG%20MRR%405-0.9430%20(%2B18.8%25)-1d4ed8)
+![LLM-as-Judge](https://img.shields.io/badge/LLM--as--Judge-0.9650%20%7C%200%20Hard%20Fail-0f766e)
+![MCP Server](https://img.shields.io/badge/MCP%20Server-stdio%20JSON--RPC%202.0-334155)
+
 > 工业循证 RAG + LangGraph 智能体 + 多模态维修工作台 + 工业视觉异常检测 + 标准 MCP Server + LLM-as-Judge 评测闭环
+
+## 界面预览（Workbench Showcase）
+
+| 统一多模态诊断工作台（LangGraph 循证融合） | 现场视觉取证（YOLO11n / PatchCore / 热力图） |
+| :---: | :---: |
+| ![统一多模态诊断工作台](docs/images/multimodal-agent.png) | ![现场视觉取证](docs/images/visual-evidence.png) |
+
+<details open>
+<summary><b>点击展开 / 收起：PLC 智能体仿真诊断、回读验证与可回滚修复工作台</b></summary>
+
+![PLC 智能体仿真与回滚](docs/images/plc-twin-repair.png)
+
+</details>
 
 ---
 
