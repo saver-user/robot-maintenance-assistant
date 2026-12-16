@@ -8,6 +8,21 @@
 
 ---
 
+## Workbench Showcase
+
+| Unified Multimodal Agent (LangGraph Evidence Fusion) | Visual Evidence (PatchCore / ORB-SSIM / Heatmap) |
+| :---: | :---: |
+| ![Unified Multimodal Agent](docs/images/multimodal-agent.png) | ![Visual Evidence](docs/images/visual-evidence.png) |
+
+<details open>
+<summary><b>Click to expand / collapse: Deterministic PLC Software Twin, Read-back Verification & Rollback</b></summary>
+
+![PLC Software Twin & Rollback](docs/images/plc-twin-repair.png)
+
+</details>
+
+---
+
 ## Highlights in v0.8.0
 
 - **Standard MCP Server (`python main.py mcp`)**: JSON-RPC 2.0 stdio server (`2024-11-05` & `2025-03-26`) exposing **7 read-only/simulation tools**, **3 structured resources**, and **2 maintenance prompts** for Claude Desktop, Cursor, Antigravity, and VS Code.
