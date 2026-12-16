@@ -6,59 +6,98 @@
     <meta name="color-scheme" content="light" />
     <title>机维 · 工业机器人维修工作台</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/static/styles.css?v=1.0.0" />
-    <script type="module" src="/static/app.js?v=1.0.0"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=2.0.0" />
+    <script type="module" src="/static/app.js?v=2.0.0"></script>
   </head>
   <body>
     <div class="app-shell">
       <aside class="sidebar">
-        <a class="brand" href="#agent" aria-label="机维首页"
-          ><span class="brand-symbol">M<span>·</span></span
-          ><span
-            ><strong>机维</strong><small>ROBOT CARE WORKSPACE</small></span
-          ></a
-        >
+        <a class="brand" href="#agent" aria-label="机维首页">
+          <span class="brand-symbol" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="7" height="7" rx="1.5" />
+              <rect x="14" y="3" width="7" height="7" rx="1.5" />
+              <rect x="3" y="14" width="7" height="7" rx="1.5" />
+              <path d="M14 17.5h7M17.5 14v7" />
+            </svg>
+          </span>
+          <span>
+            <strong>机维</strong>
+            <small>ROBOT CARE CONSOLE</small>
+          </span>
+        </a>
         <div class="site-switch">
-          <span class="site-icon">▦</span>
+          <span class="site-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 21h18" />
+              <path d="M5 21V7l8-4v18" />
+              <path d="M19 21V11l-6-4" />
+              <path d="M9 9v.01M9 12v.01M9 15v.01" />
+            </svg>
+          </span>
           <div>
-            <strong>工业机器人维修中心</strong
-            ><small>本地工作区 / 演示工厂</small>
+            <strong>工业机器人维修中心</strong>
+            <small>本地工作区 · 演示工厂</small>
           </div>
         </div>
-        <div class="nav-caption">维修工作空间</div>
         <nav aria-label="主导航">
+          <div class="nav-group-label">智能诊断</div>
           <button data-view="agent">
-            <span aria-hidden="true">◈</span>统一智能体<span class="nav-tag"
-              >NEW</span
-            >
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+            </span>
+            <span class="nav-text">统一智能体</span>
           </button>
           <button data-view="overview">
-            <span aria-hidden="true">▦</span>工作概览
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            </span>
+            <span class="nav-text">工作概览</span>
           </button>
+          <div class="nav-group-label">现场作业</div>
           <button data-view="vision" class="active" aria-current="page">
-            <span aria-hidden="true">⌗</span>视觉取证<span class="nav-tag"
-              >PatchCore</span
-            >
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
+            </span>
+            <span class="nav-text">视觉取证</span>
+            <span class="nav-tag">AI</span>
           </button>
           <button data-view="plc">
-            <span aria-hidden="true">▥</span>PLC 智能体<span class="nav-tag"
-              >NEW</span
-            >
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg>
+            </span>
+            <span class="nav-text">PLC 智能体</span>
           </button>
           <button data-view="diagnosis">
-            <span aria-hidden="true">⇄</span>排障工作台
-          </button>
-          <button data-view="devices">
-            <span aria-hidden="true">▣</span>设备档案
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+            </span>
+            <span class="nav-text">排障工作台</span>
           </button>
           <button data-view="handoff">
-            <span aria-hidden="true">☷</span>工单交接
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="m9 14 2 2 4-4"/></svg>
+            </span>
+            <span class="nav-text">工单交接</span>
+          </button>
+          <div class="nav-group-label">资产与知识</div>
+          <button data-view="devices">
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="6" rx="1.5"/><rect x="2" y="14" width="20" height="6" rx="1.5"/><path d="M6 7h.01M6 17h.01"/></svg>
+            </span>
+            <span class="nav-text">设备档案</span>
           </button>
           <button data-view="operations">
-            <span aria-hidden="true">⚙</span>备件与保养
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><path d="M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12"/></svg>
+            </span>
+            <span class="nav-text">备件与保养</span>
           </button>
           <button data-view="knowledge">
-            <span aria-hidden="true">▤</span>知识资料
+            <span class="nav-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            </span>
+            <span class="nav-text">知识资料</span>
           </button>
         </nav>
         <div class="sidebar-bottom">
@@ -68,8 +107,8 @@
           <div class="user">
             <span class="avatar">维</span>
             <div>
-              <strong>维修工作区</strong
-              ><small>单机开发模式 · 无生产控制</small>
+              <strong>维修工作区</strong>
+              <small>单机开发模式 · 无生产控制</small>
             </div>
           </div>
         </div>
@@ -87,11 +126,11 @@
         </header>
         <main>
           <div class="page-header">
-            <div>
+            <div class="page-header-main">
               <p class="eyebrow" id="page-eyebrow">
                 VISUAL EVIDENCE / 视觉取证
               </p>
-              <h1 id="page-title">把现场影像，变成排障线索<span>。</span></h1>
+              <h1 id="page-title">视觉取证与异常检测</h1>
               <p class="page-subtitle" id="page-description">
                 拍照或上传图片、定位可见目标，经人工核对后，进入维修流程。
               </p>
@@ -130,14 +169,18 @@
 
           <section data-page="agent" class="view" hidden>
             <section class="agent-hero">
-              <div>
-                <span class="agent-kicker">ONE CASE · ALL EVIDENCE</span>
-                <h2>把现场线索，交给同一个智能体。</h2>
-                <p>影像、PLC 信号与人工观察共同分析，每条判断都能回到依据。</p>
+              <div class="agent-hero-copy">
+                <span class="agent-kicker">UNIFIED WORKFLOW</span>
+                <h2>多源证据联合分析与可验证修复</h2>
+                <p>自动关联现场影像、PLC 仿真采样、人工观察与知识库片段，所有结论均附可回查证据引用。</p>
               </div>
-              <span class="agent-orbit" aria-hidden="true"
-                >◉<small>感知 · 分析 · 验证</small></span
-              >
+              <div class="agent-orbit" aria-hidden="true">
+                <span class="stage-chip">01 感知</span>
+                <span class="stage-sep">→</span>
+                <span class="stage-chip">02 融合</span>
+                <span class="stage-sep">→</span>
+                <span class="stage-chip">03 验证</span>
+              </div>
             </section>
             <div class="agent-layout">
               <div class="agent-inputs">
@@ -297,10 +340,12 @@
                   </p>
                 </section>
                 <section id="agent-empty" class="panel agent-empty">
-                  <span>⌘</span>
-                  <h2>一份任务，一条完整证据链</h2>
+                  <span class="empty-glyph" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/><circle cx="12" cy="12" r="3"/></svg>
+                  </span>
+                  <h2>等待运行统一多模态诊断</h2>
                   <p>
-                    填写现象，加入照片，点击运行。这里将展示综合判断、证据冲突和可验证的仿真修复。
+                    在左侧填写故障现象并按需附带现场影像，点击「运行统一诊断」即可生成带引用溯源的综合诊断与仿真修复预案。
                   </p>
                   <div>
                     <span>现场描述</span><span>图像感知</span
@@ -626,7 +671,9 @@
                   </div>
                   <div id="detection-summary-banner" hidden></div>
                   <div id="detection-empty" class="empty-state">
-                    <span class="empty-icon">⌗</span>
+                    <span class="empty-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
+                    </span>
                     <div>
                       <strong>等待一次检测</strong>
                       <p>
@@ -898,7 +945,9 @@
                   </div>
                 </section>
                 <div class="scope-note">
-                  <span>ⓘ</span>
+                  <span class="scope-ico" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+                  </span>
                   <p>
                     <strong>视觉只负责看得见的部分</strong
                     >内部磨损、电气故障与根因，需要适用资料、检查结果和工程师复核。

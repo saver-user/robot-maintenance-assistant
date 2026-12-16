@@ -38,57 +38,57 @@ const state = {
 };
 const views = {
   agent: [
-    "MULTIMODAL AGENT / 统一多模态诊断",
-    "让线索汇合，让判断有据",
-    "从影像与信号到综合诊断、人工确认和回读验证，在一个任务中闭环。",
+    "MULTIMODAL AGENT · 统一多模态诊断",
+    "统一多模态诊断",
+    "汇合现场影像、PLC 仿真采样、人工观察与知识库检索，在单一任务中完成证据分析与可回滚验证。",
     "统一智能体",
   ],
   plc: [
-    "PLC DIAGNOSTIC AGENT / 控制系统诊断",
-    "从信号异常，走到可验证的修复",
-    "关联 PLC、I/O 与机器人握手，用证据排查，用回读验证修复。",
+    "PLC DIAGNOSTIC AGENT · 控制系统诊断",
+    "PLC 与机器人联合排障",
+    "基于确定性软件仿真关联 I/O、心跳与握手信号，所有配置变更支持预演、回读验证与备份回滚。",
     "PLC 智能体",
   ],
   vision: [
-    "VISUAL EVIDENCE / 视觉与视频机械故障识别",
-    "把现场影像与视频，变成机械排障线索",
-    "支持上传机械故障视频抽帧分析、摄像头实时巡检与静态图定位，经人工核对后进入维修流程。",
+    "VISUAL EVIDENCE · 视觉取证与异常检测",
+    "视觉取证与异常检测",
+    "支持摄像头实时巡检、故障视频抽帧与 PatchCore / ORB-SSIM 异常热力图分析，经人工核对后关联工单。",
     "视觉取证",
   ],
   overview: [
-    "MAINTENANCE OVERVIEW / 维修概览",
-    "让每一次排查，都有记录",
-    "从现场观察到人工交接，在同一工作区持续跟进。",
+    "MAINTENANCE OVERVIEW · 维修概览",
+    "维修工作概览",
+    "集中监控设备台账、活跃维修工单队列、MTTR 停机统计、TPM 逾期保养与低库存备件预警。",
     "工作概览",
   ],
   diagnosis: [
-    "DIAGNOSTIC WORKSPACE / 交互排障",
-    "先收集事实，再推进判断",
-    "保留未知信息，让下一位工程师从已有检查继续。",
+    "DIAGNOSTIC WORKSPACE · 交互式排障",
+    "交互式排障工作台",
+    "按 LOTO 安全前检、AI 循证辅助诊断与假设排除检查单推进现场排查，完整保留未决事实。",
     "排障工作台",
   ],
   devices: [
-    "DEVICE CONTEXT / 设备档案",
-    "先确认设备，再匹配资料",
-    "型号、控制器与版本是每一次维修判断的起点。",
+    "DEVICE CONTEXT · 设备档案",
+    "设备资产台账",
+    "维护机器人资产编号、产线工位、控制器与固件版本，为诊断与检索提供准确设备上下文。",
     "设备档案",
   ],
   handoff: [
-    "WORK ORDER HANDOFF / 工单交接",
-    "完整交接，让经验接续",
-    "带上已确认的影像、现场观察、备件消耗和待复核事项。",
+    "WORK ORDER HANDOFF · 工单交接",
+    "工单闭环与跨班次交接",
+    "管理工单全生命周期流转、跨班次交接、领用备件扣减、试机验收关闭与复发重开。",
     "工单交接",
   ],
   operations: [
-    "TPM & SPARE PARTS / 备件与保养",
-    "预防胜于抢修，库存心中有数",
-    "按周期执行点检保养，异常一键转报修工单；领用备件实时扣减库存。",
+    "TPM & SPARE PARTS · 备件与保养",
+    "TPM 保养与备件库存",
+    "执行周期性预防点检保养，异常一键转报修工单；维护备件台账与安全库存预警。",
     "备件与保养",
   ],
   knowledge: [
-    "KNOWLEDGE SOURCES / 知识资料",
-    "让每一条依据，都能核对",
-    "查看当前检索资料；合成示例需审核后才能替换为现场知识。",
+    "KNOWLEDGE SOURCES · 知识资料",
+    "知识库与案例治理",
+    "管理维修经验案例草稿审核发布、撤回及企业受控 PDF/Markdown 手册解析入库。",
     "知识资料",
   ],
 };
@@ -198,10 +198,7 @@ function selectView(name) {
   });
   const [eyebrow, title, description, label] = views[name];
   $("#page-eyebrow").textContent = eyebrow;
-  $("#page-title").replaceChildren(
-    document.createTextNode(title),
-    el("span", null, "。"),
-  );
+  $("#page-title").textContent = title;
   $("#page-description").textContent = description;
   $("#breadcrumb-view").textContent = label;
   if (name === "knowledge") loadKnowledge();
