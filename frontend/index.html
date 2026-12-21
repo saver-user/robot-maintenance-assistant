@@ -6,8 +6,8 @@
     <meta name="color-scheme" content="light" />
     <title>机维 · 工业机器人维修工作台</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="/static/styles.css?v=2.0.0" />
-    <script type="module" src="/static/app.js?v=2.0.0"></script>
+    <link rel="stylesheet" href="/static/styles.css?v=2.1.0" />
+    <script type="module" src="/static/app.js?v=2.1.0"></script>
   </head>
   <body>
     <div class="app-shell">
@@ -23,7 +23,7 @@
           </span>
           <span>
             <strong>机维</strong>
-            <small>ROBOT CARE CONSOLE</small>
+            <small>工业机器人维修工作台</small>
           </span>
         </a>
         <div class="site-switch">
@@ -36,13 +36,13 @@
             </svg>
           </span>
           <div>
-            <strong>工业机器人维修中心</strong>
+            <strong>维修中心</strong>
             <small>本地工作区 · 演示工厂</small>
           </div>
         </div>
         <nav aria-label="主导航">
           <div class="nav-group-label">智能诊断</div>
-          <button data-view="agent">
+          <button data-view="agent" class="active" aria-current="page">
             <span class="nav-ico" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
             </span>
@@ -55,12 +55,11 @@
             <span class="nav-text">工作概览</span>
           </button>
           <div class="nav-group-label">现场作业</div>
-          <button data-view="vision" class="active" aria-current="page">
+          <button data-view="vision">
             <span class="nav-ico" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
             </span>
             <span class="nav-text">视觉取证</span>
-            <span class="nav-tag">AI</span>
           </button>
           <button data-view="plc">
             <span class="nav-ico" aria-hidden="true">
@@ -117,7 +116,7 @@
         <header class="topbar">
           <div class="breadcrumb">
             维修中心 <span>/</span>
-            <strong id="breadcrumb-view">视觉取证</strong>
+            <strong id="breadcrumb-view">统一智能体</strong>
           </div>
           <div class="top-actions">
             <span class="environment"><i></i>本地开发预览</span
@@ -128,14 +127,13 @@
           <div class="page-header">
             <div class="page-header-main">
               <p class="eyebrow" id="page-eyebrow">
-                VISUAL EVIDENCE / 视觉取证
+                智能诊断
               </p>
-              <h1 id="page-title">视觉取证与异常检测</h1>
+              <h1 id="page-title">统一多模态诊断</h1>
               <p class="page-subtitle" id="page-description">
-                拍照或上传图片、定位可见目标，经人工核对后，进入维修流程。
+                结合现场影像、PLC 仿真采样和知识库，生成带证据引用的诊断。
               </p>
             </div>
-            <span class="mode-badge">企业场景 · 合成资产</span>
           </div>
           <section class="asset-bar" aria-label="当前设备与工单">
             <div class="asset-identity">
@@ -167,21 +165,12 @@
             </div>
           </section>
 
-          <section data-page="agent" class="view" hidden>
-            <section class="agent-hero">
-              <div class="agent-hero-copy">
-                <span class="agent-kicker">UNIFIED WORKFLOW</span>
-                <h2>多源证据联合分析与可验证修复</h2>
-                <p>自动关联现场影像、PLC 仿真采样、人工观察与知识库片段，所有结论均附可回查证据引用。</p>
-              </div>
-              <div class="agent-orbit" aria-hidden="true">
-                <span class="stage-chip">01 感知</span>
-                <span class="stage-sep">→</span>
-                <span class="stage-chip">02 融合</span>
-                <span class="stage-sep">→</span>
-                <span class="stage-chip">03 验证</span>
-              </div>
-            </section>
+          <section data-page="agent" class="view">
+            <div class="process" aria-label="诊断流程">
+              <span><b>01</b>收集证据</span><i></i>
+              <span><b>02</b>联合诊断</span><i></i>
+              <span><b>03</b>复核与验证</span>
+            </div>
             <div class="agent-layout">
               <div class="agent-inputs">
                 <section class="panel agent-panel">
@@ -418,11 +407,11 @@
               </div>
             </div>
           </section>
-          <section data-page="vision" class="view">
+          <section data-page="vision" class="view" hidden>
             <div class="process">
               <span class="process-current"><b>01</b>采集影像</span><i></i
               ><span><b>02</b>检测与核对</span><i></i
-              ><span><b>03</b>关联工单</span><small>检测目标 ≠ 确认故障</small>
+              ><span><b>03</b>关联工单</span><small>检测结果需现场核对</small>
             </div>
             <div class="vision-layout">
               <div class="vision-left">
@@ -430,12 +419,43 @@
                   <div class="panel-head">
                     <div>
                       <h2>
-                        现场影像 <span class="caption">VISUAL CAPTURE</span>
+                        现场影像
                       </h2>
                     </div>
                     <span class="status neutral" id="image-source"
                       >合成示意图</span
                     >
+                  </div>
+                  <div class="image-toolbar">
+                    <button
+                      type="button"
+                      class="button button-primary"
+                      id="open-camera"
+                      aria-controls="camera-panel"
+                      aria-expanded="false"
+                    >
+                      <span aria-hidden="true">◉</span
+                      ><span id="open-camera-label">打开摄像头</span>
+                    </button>
+                    <label
+                      class="button button-light upload-button"
+                      for="video-upload"
+                      ><span aria-hidden="true">▷</span>上传视频<input
+                        id="video-upload"
+                        type="file"
+                        accept="video/mp4,video/webm,video/quicktime,video/x-msvideo,.mp4,.webm,.mov,.avi,.mkv" /></label
+                    ><label
+                      class="button button-light upload-button"
+                      for="image-upload"
+                      ><span aria-hidden="true">＋</span>上传图片<input
+                        id="image-upload"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp" /></label
+                    ><span class="upload-hint"
+                      >或拖入图片/视频 · MP4/WebM ≤50 MB · JPG/PNG ≤10 MB</span
+                    ><button class="text-button" id="load-demo">
+                      查看演示标注 ↗
+                    </button>
                   </div>
                   <section
                     id="camera-panel"
@@ -610,37 +630,6 @@
                     </div>
                   </div>
                   <div id="anomaly-metrics-bar" class="anomaly-metrics-bar" hidden></div>
-                  <div class="image-toolbar">
-                    <button
-                      type="button"
-                      class="button button-primary"
-                      id="open-camera"
-                      aria-controls="camera-panel"
-                      aria-expanded="false"
-                    >
-                      <span aria-hidden="true">◉</span
-                      ><span id="open-camera-label">打开摄像头</span>
-                    </button>
-                    <label
-                      class="button button-light upload-button"
-                      for="video-upload"
-                      ><span>▶</span>上传故障视频<input
-                        id="video-upload"
-                        type="file"
-                        accept="video/mp4,video/webm,video/quicktime,video/x-msvideo,.mp4,.webm,.mov,.avi,.mkv" /></label
-                    ><label
-                      class="button button-light upload-button"
-                      for="image-upload"
-                      ><span>＋</span>上传现场图片<input
-                        id="image-upload"
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp" /></label
-                    ><span class="upload-hint"
-                      >或拖入图片/视频 · MP4/WebM ≤50 MB · JPG/PNG ≤10 MB</span
-                    ><button class="text-button" id="load-demo">
-                      体验演示标注 ↗
-                    </button>
-                  </div>
                   <p id="capture-details" class="capture-details" hidden></p>
                 </section>
                 <section
